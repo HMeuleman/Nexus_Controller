@@ -5,6 +5,7 @@
         "title": "Nexus Controller",
         "description": "Positief fasevermogen betekent afname van het net; negatief betekent teruglevering. Strategie-instellingen zijn na de installatie beschikbaar als entiteiten.",
         "data": {
+          "battery_capacity_kwh": "Batterijcapaciteit (kWh, bruikbaar; 20.48 voor de 20 kWh Nexus-module)",
           "grid_power_l1_entity": "Nettovermogen fase L1-sensor (W; positief is afname, negatief teruglevering)",
           "grid_power_l2_entity": "Nettovermogen fase L2-sensor (W; positief is afname, negatief teruglevering)",
           "grid_power_l3_entity": "Nettovermogen fase L3-sensor (W; positief is afname, negatief teruglevering)",
@@ -46,6 +47,7 @@
       "init": {
         "title": "Entiteitskoppelingen",
         "data": {
+          "battery_capacity_kwh": "Batterijcapaciteit (kWh, bruikbaar; 20.48 voor de 20 kWh Nexus-module)",
           "grid_power_l1_entity": "Nettovermogen fase L1-sensor (W; positief is afname, negatief teruglevering)",
           "grid_power_l2_entity": "Nettovermogen fase L2-sensor (W; positief is afname, negatief teruglevering)",
           "grid_power_l3_entity": "Nettovermogen fase L3-sensor (W; positief is afname, negatief teruglevering)",
@@ -155,7 +157,8 @@
     "solar_ml_planner_enabled": {"name": "Gebruik ML zonne-uurverwachting in planner"},
       "manual_charge": {"name": "Handmatig maximaal laden"},
       "manual_discharge": {"name": "Handmatig maximaal ontladen"},
-      "export_includes_tax": {"name": "Teruglevering vergoed incl. belasting"}
+      "export_includes_tax": {"name": "Teruglevering vergoed incl. belasting"},
+      "capacity_correction_enabled": {"name": "Automatische batterijcapaciteitscorrectie"}
     }
   }
 }

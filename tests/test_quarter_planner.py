@@ -1027,6 +1027,9 @@ def test_diagnostic_plan_is_read_only_and_exposes_quarters():
         return function()
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         price_forecast=[(start, 0.20), (start + timedelta(minutes=15), 0.70)],
         price_forecast_taxes={},
         settings={
@@ -1076,6 +1079,9 @@ def test_future_plan_uses_battery_limit_not_live_phase_limits(limits):
         return function()
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         price_forecast=[(start, 0.20), (start + timedelta(minutes=15), 0.80)],
         price_forecast_taxes={},
         settings={
@@ -1142,6 +1148,9 @@ def test_long_forecast_near_quarter_end_ignores_temporary_phase_cap():
         return function()
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         price_forecast=[
             (start + timedelta(minutes=15 * index), 0.20 if index < 40 else 0.80)
             for index in range(99)
@@ -1185,6 +1194,9 @@ def test_current_commitment_uses_live_limit_but_future_plan_uses_10kw(power, lim
         return function()
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         price_forecast=[
             (start, 0.40),
             (start + timedelta(minutes=15), 0.20),
@@ -1233,6 +1245,9 @@ def test_unknown_active_direction_limit_blocks_soc_projection(power, limits):
     start = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
     now = start + timedelta(minutes=5)
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         price_forecast=[(start, 0.40), (start + timedelta(minutes=15), 0.80)],
         price_forecast_taxes={},
         settings={
@@ -1275,6 +1290,9 @@ def test_replanning_keeps_active_quarter_and_projects_its_soc(power, source, mod
         return function()
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         price_forecast=[(start, 0.80), (start + timedelta(minutes=15), -0.50)],
         price_forecast_taxes={},
         settings={
@@ -1371,6 +1389,9 @@ def test_changed_earnings_reoptimizes_future_quarters():
         return function()
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         price_forecast=[
             (start, 0.40),
             (start + timedelta(minutes=15), 0.20),
@@ -1421,6 +1442,9 @@ def test_changed_earnings_reoptimizes_future_quarters():
 
 def test_changing_earnings_requests_immediate_refresh_without_enabling_control():
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         entry=SimpleNamespace(entry_id="test"),
         settings={SET_MIN_EARNINGS: 0.15, SET_CONTROL_ENABLED: False},
         _quarter_refresh_pending=False,
@@ -1458,7 +1482,13 @@ def test_changing_earnings_requests_immediate_refresh_without_enabling_control()
     ],
 )
 def test_restored_planner_settings_request_a_fresh_plan(key, value):
-    coordinator = SimpleNamespace(settings=dict(SETTING_DEFAULTS), _quarter_refresh_pending=False)
+    coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
+        settings=dict(SETTING_DEFAULTS),
+        _quarter_refresh_pending=False,
+    )
 
     NexusCoordinator.set_setting(coordinator, key, value)
 
@@ -1478,6 +1508,9 @@ def test_retained_export_projection_respects_power_cap_and_reserve(soc, limit, p
         return function()
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         price_forecast=[(start, 0.80), (start + timedelta(minutes=15), -0.50)],
         price_forecast_taxes={},
         settings={
@@ -1532,6 +1565,9 @@ def test_planner_measurement_age_uses_reports_not_only_state_changes():
         for key in keys
     }
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         configured_entity_id=lambda key: key,
         hass=SimpleNamespace(states=states),
     )
@@ -1553,6 +1589,9 @@ def test_coordinator_rejects_stale_plan_and_changed_current_price():
         "discharge_mode": "export",
     }
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         experimental_quarter_plan={
             "generated_at": now.isoformat(),
             "minimum_earnings_eur_kwh": 0.15,
@@ -1605,6 +1644,9 @@ def test_earnings_change_keeps_only_committed_current_slot_usable():
         "forecast_start": (start + timedelta(minutes=15)).isoformat(),
     }
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         experimental_quarter_plan={
             "generated_at": start.isoformat(),
             "minimum_earnings_eur_kwh": 0.15,
@@ -1659,6 +1701,9 @@ def test_coordinator_export_reserve_follows_tax_policy():
         "discharge_mode": "export",
     }
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         experimental_quarter_plan={
             "generated_at": now.isoformat(),
             "minimum_earnings_eur_kwh": 0.15,
@@ -1694,6 +1739,9 @@ def test_coordinator_export_reserve_follows_tax_policy():
 
 def test_existing_strategy_export_reserve_follows_tax_policy():
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         settings={**SETTING_DEFAULTS, SET_MIN_DISCHARGE_SOC: 10, SET_EXPORT_INCLUDES_TAX: True},
         _discharge_threshold=lambda: 0.25,
     )
@@ -1713,6 +1761,9 @@ def test_diagnostic_planner_uses_conditional_export_reserve():
         return function()
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         price_forecast=[(start, 0.20), (start + timedelta(minutes=15), 0.70)],
         price_forecast_taxes={},
         settings={
@@ -1769,6 +1820,9 @@ def test_coordinator_plans_from_actual_below_minimum_soc(active_power):
             }],
         }
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         price_forecast=[
             (start, 0.80),
             (start + timedelta(minutes=15), 0.10),
@@ -1830,6 +1884,9 @@ def test_coordinator_rejects_a_future_tariff_as_the_current_slot():
         "discharge_mode": "export",
     }
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         experimental_quarter_plan={
             "generated_at": now.isoformat(),
             "minimum_earnings_eur_kwh": 0.15,
@@ -1883,6 +1940,9 @@ def test_coordinator_rejects_plan_when_future_price_changes():
         },
     ]
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         experimental_quarter_plan={
             "generated_at": now.isoformat(),
             "minimum_earnings_eur_kwh": 0.15,
@@ -1924,6 +1984,9 @@ def test_coordinator_rejects_changed_tax_or_minimum_earnings():
         "discharge_mode": "export",
     }
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         experimental_quarter_plan={
             "generated_at": now.isoformat(),
             "minimum_earnings_eur_kwh": 0.15,
@@ -1962,6 +2025,9 @@ def test_coordinator_rejects_changed_tax_or_minimum_earnings():
 def test_override_uses_safe_planner_action_instead_of_existing_strategy():
     actuator = SimpleNamespace(async_apply=AsyncMock(return_value="idle"))
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         settings={
             SET_CONTROL_ENABLED: True,
             SET_DIRECTION_DELAY: 60,
@@ -1995,6 +2061,9 @@ def test_override_uses_safe_planner_action_instead_of_existing_strategy():
 def test_planner_watchdog_stops_without_a_new_grid_sample():
     actuator = SimpleNamespace(async_apply=AsyncMock(return_value="idle"))
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         settings={SET_CONTROL_ENABLED: True, SET_DIRECTION_DELAY: 60, SET_PLANNER_OVERRIDE: True},
         _manual_mode=None,
         _controlled_samples=1,
@@ -2024,6 +2093,9 @@ def test_planner_watchdog_stops_without_a_new_grid_sample():
 def test_planner_watchdog_does_not_rewrite_a_valid_command_without_new_sample():
     actuator = SimpleNamespace(async_apply=AsyncMock(return_value="holding"))
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         settings={SET_CONTROL_ENABLED: True, SET_DIRECTION_DELAY: 60, SET_PLANNER_OVERRIDE: True},
         _manual_mode=None,
         _controlled_samples=1,
@@ -2068,6 +2140,9 @@ def test_offline_override_chain_stops_when_measurements_become_stale(monkeypatch
         "discharge_mode": "export",
     }
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         experimental_quarter_plan={
             "generated_at": now.isoformat(),
             "minimum_earnings_eur_kwh": 0.15,
@@ -2137,6 +2212,9 @@ def test_offline_watchdog_stops_after_reports_expire_without_grid_event(monkeypa
         "discharge_mode": "export",
     }
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         experimental_quarter_plan={
             "generated_at": start.isoformat(),
             "minimum_earnings_eur_kwh": 0.15,
@@ -2190,6 +2268,9 @@ def test_offline_watchdog_stops_after_reports_expire_without_grid_event(monkeypa
 def test_manual_override_keeps_priority_over_planner():
     actuator = SimpleNamespace(async_apply=AsyncMock(return_value="mode_started"))
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         settings={
             SET_CONTROL_ENABLED: True,
             SET_DIRECTION_DELAY: 60,
@@ -2226,6 +2307,9 @@ def test_manual_override_keeps_priority_over_planner():
 
 def test_planner_toggle_does_not_enable_battery_control():
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         settings={SET_CONTROL_ENABLED: False, SET_PLANNER_OVERRIDE: False},
         _grid_samples=4,
         _controlled_samples=4,
@@ -2242,6 +2326,9 @@ def test_planner_toggle_does_not_enable_battery_control():
 
 def test_planner_switch_does_not_restore_and_forwards_user_choice():
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         entry=SimpleNamespace(entry_id="test"),
         settings={SET_PLANNER_OVERRIDE: False},
         async_set_planner_override=AsyncMock(),
@@ -2255,7 +2342,12 @@ def test_planner_switch_does_not_restore_and_forwards_user_choice():
 
 
 def test_planner_override_defaults_on_without_enabling_control():
-    coordinator = SimpleNamespace(entry=SimpleNamespace(data={}, options={}))
+    coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
+        entry=SimpleNamespace(data={}, options={}),
+    )
 
     settings = NexusCoordinator._initial_settings(coordinator)
 
@@ -2265,6 +2357,9 @@ def test_planner_override_defaults_on_without_enabling_control():
 
 def test_disabling_battery_control_preserves_planner_selection():
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         settings={SET_CONTROL_ENABLED: True, SET_PLANNER_OVERRIDE: True},
         _quarter_refresh_pending=True,
         _manual_mode=None,
@@ -2285,6 +2380,9 @@ def test_control_error_disables_planner_override():
         async_apply=AsyncMock(side_effect=actuator_module.ActuatorError("error"))
     )
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         settings={SET_CONTROL_ENABLED: True, SET_DIRECTION_DELAY: 60, SET_PLANNER_OVERRIDE: True},
         _quarter_refresh_pending=True,
         _manual_mode=None,
@@ -2325,6 +2423,9 @@ def test_solar_pid_is_bounded_by_planned_power_during_override():
         return DispatchPlan("charge", limits[0], "closed_loop_pid_step")
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         settings={
             SET_CONTROL_ENABLED: True,
             SET_DIRECTION_DELAY: 60,
@@ -2362,6 +2463,9 @@ def test_solar_pid_is_bounded_by_planned_power_during_override():
 def test_planner_caps_pid_deadband_hold_even_if_battery_was_above_target():
     actuator = SimpleNamespace(async_apply=AsyncMock(return_value="power_updated"))
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         settings={
             SET_CONTROL_ENABLED: True,
             SET_DIRECTION_DELAY: 60,
@@ -2400,6 +2504,9 @@ def test_diagnostic_planning_is_backgrounded_and_does_not_duplicate_work():
         started = asyncio.Event()
         release = asyncio.Event()
         coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
             _quarter_task=None,
             _quarter_last_start=None,
             _quarter_status="unavailable",
@@ -2439,6 +2546,9 @@ def test_diagnostic_planning_runs_every_five_minutes(monkeypatch):
     async def scenario():
         run = AsyncMock()
         coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
             _quarter_task=None,
             _quarter_last_start=None,
             _quarter_status="unavailable",
@@ -2469,6 +2579,9 @@ def test_unavailable_startup_plan_retries_before_five_minutes(monkeypatch):
     async def scenario():
         run = AsyncMock()
         coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
             _quarter_task=None,
             _quarter_last_start=None,
             _quarter_status="unavailable",
@@ -2495,6 +2608,9 @@ def test_initial_planning_waits_for_restored_settings():
         run = AsyncMock()
         now = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
         coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
             settings={SET_CONTROL_ENABLED: False, SET_MIN_EARNINGS: 0.20},
             _planner_startup_ready=False,
             _quarter_refresh_pending=False,
@@ -2539,6 +2655,9 @@ def test_integration_starts_planning_after_entity_setup(monkeypatch):
         events.append("start_planning")
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         async_setup=setup,
         async_config_entry_first_refresh=first_refresh,
         async_start_planning=start,
@@ -2566,6 +2685,9 @@ def test_startup_plan_recovers_after_forecast_becomes_available(monkeypatch):
         start = datetime(2026, 11, 12, 12, tzinfo=UTC)
         now = start + timedelta(minutes=5)
         coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
             price_forecast=[],
             price_forecast_taxes={},
             settings={
@@ -2621,6 +2743,9 @@ def test_enabling_planner_requests_immediate_recalculation(monkeypatch):
         run = AsyncMock()
         now = datetime(2026, 11, 9, 12, 5, tzinfo=UTC)
         coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
             settings={SET_PLANNER_OVERRIDE: False},
             _grid_samples=10,
             _quarter_task=None,
@@ -2670,6 +2795,9 @@ def test_enable_during_planning_queues_one_fresh_run(disable_before_completion):
                 rerun_started.set()
 
         coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
             settings={SET_PLANNER_OVERRIDE: False},
             _grid_samples=10,
             _quarter_task=None,
@@ -2725,6 +2853,9 @@ def test_earnings_change_during_planning_queues_latest_value():
                 rerun_started.set()
 
         coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
             entry=SimpleNamespace(entry_id="test"),
             settings={SET_MIN_EARNINGS: 0.15},
             _quarter_task=None,
@@ -2769,6 +2900,9 @@ def test_diagnostic_background_failure_is_fail_closed():
         raise RuntimeError("forecast failure")
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         experimental_quarter_plan={"slots": ["stale"]},
         _quarter_status="experimental",
         _async_experimental_quarter_plan=fail,
@@ -2788,6 +2922,9 @@ def test_background_plan_immediately_publishes_its_status():
         data["experimental_quarter_plan"] = "experimental"
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         experimental_quarter_plan={"slots": []},
         _quarter_status="unavailable",
         _async_experimental_quarter_plan=calculate,
@@ -2810,6 +2947,9 @@ def test_background_plan_does_not_mask_failed_coordinator_refresh():
         data["experimental_quarter_plan"] = "experimental"
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         experimental_quarter_plan={"slots": []},
         _quarter_status="unavailable",
         _async_experimental_quarter_plan=calculate,
@@ -2832,6 +2972,9 @@ def test_diagnostic_keeps_previous_plan_while_recalculation_is_running():
         release = asyncio.Event()
         old_plan = {"slots": ["old"]}
         coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
             experimental_quarter_plan=old_plan,
             _quarter_status="experimental",
         )
@@ -2871,6 +3014,9 @@ def test_real_diagnostic_does_not_clear_valid_plan_before_executor_finishes():
             return function()
 
         coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
             experimental_quarter_plan=old_plan,
             price_forecast=[(start, 0.20), (start + timedelta(minutes=15), 0.70)],
             price_forecast_taxes={},
@@ -2909,6 +3055,9 @@ def test_diagnostic_only_uses_complete_solar_forecast():
         return function()
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         price_forecast=[(start, 0.20), (second, 0.70)],
         price_forecast_taxes={},
         settings={
@@ -2949,6 +3098,9 @@ def test_diagnostic_scales_current_quarter_solar_to_remaining_time():
         return function()
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         price_forecast=[(start, 0.20), (second, 0.70)],
         price_forecast_taxes={},
         settings={
@@ -2990,6 +3142,9 @@ def test_solar_diagnostic_reads_selected_local_today_and_tomorrow():
         ),
     }
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         hass=SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Amsterdam"), states=states),
         configured_entity_id=entities.get,
     )
@@ -3097,6 +3252,9 @@ def test_plan_slots_carry_forecast_demand_surplus_and_effective_thresholds():
         return function()
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         price_forecast=[(start, 0.20), (second, 0.70)],
         price_forecast_taxes={},
         settings={
@@ -3161,6 +3319,9 @@ def test_plan_slots_carry_the_action_field():
         return function()
 
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         price_forecast=[(start, 0.20), (second, 0.70)],
         price_forecast_taxes={},
         settings={
@@ -3435,6 +3596,9 @@ def test_active_slot_nom_cap_uses_predicted_demand_now_and_metadata_drops_house_
         }],
     }
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         price_forecast=[
             (start, 0.80),
             (start + timedelta(minutes=15), 0.10),
@@ -3493,6 +3657,9 @@ def test_export_tax_switch_replans_instead_of_staying_unavailable():
         (start + timedelta(minutes=30), 0.90),
     ]
     coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
         price_forecast=list(forecast),
         price_forecast_taxes={s: 0.11 for s, _ in forecast},
         settings={

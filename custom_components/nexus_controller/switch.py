@@ -19,6 +19,7 @@ from .const import (
     DOMAIN,
     MANUAL_CHARGE,
     MANUAL_DISCHARGE,
+    SET_CAPACITY_CORRECTION,
     SET_CONTROL_ENABLED,
     SET_EXPORT_INCLUDES_TAX,
     SET_PLANNER_OVERRIDE,
@@ -43,6 +44,7 @@ async def async_setup_entry(
             NexusExportTaxSwitch(coordinator),
             NexusPlannerSwitch(coordinator),
             NexusSolarMlPlannerSwitch(coordinator),
+            NexusCapacityCorrectionSwitch(coordinator),
             NexusPowerSaveSwitch(coordinator),
             NexusManualSwitch(coordinator, MANUAL_CHARGE, "charge"),
             NexusManualSwitch(coordinator, MANUAL_DISCHARGE, "discharge"),
@@ -162,6 +164,23 @@ class NexusSolarMlPlannerSwitch(_NexusSwitch):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Use the internal learned solar forecast for planning."""
+        self.coordinator.set_setting(self._key, False)
+        self.async_write_ha_state()
+
+
+class NexusCapacityCorrectionSwitch(_NexusSwitch):
+    """Auto-track a capacity correction factor from planned versus measured SOC."""
+
+    _key = SET_CAPACITY_CORRECTION
+    _attr_entity_category = EntityCategory.CONFIG
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Enable the auto-tracked capacity correction."""
+        self.coordinator.set_setting(self._key, True)
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Plan with the configured capacity as-is."""
         self.coordinator.set_setting(self._key, False)
         self.async_write_ha_state()
 

@@ -169,10 +169,14 @@ Published as `shadow_*` sensors; used for control when `SET_PLANNER_OVERRIDE` is
 | `discharge_offset_w` | 50 W | setpoint shift (export when discharging, import when charging) |
 | `direction_delay_s` | 75 s | actuator delay before reversing direction |
 | `control_enabled`, `planner_override_enabled` | false / true | master switch / planner-vs-shadow |
+| `capacity_correction_enabled` | true | auto-tracked capacity correction factor (switch) |
 | `powersave_*` | — | inverter on/off around planned work (uses the plan) |
 
-Constants: `MAX_BATTERY_POWER_W = 10 kW`, `BATTERY_CAPACITY_KWH = 20.8`,
-`ONE_WAY_EFFICIENCY = 0.97`, `EXPORT_RESERVE_SOC_PCT = 30`, `MIN_CHARGE_POWER_W = 500`.
+Constants: `MAX_BATTERY_POWER_W = 10 kW`, `ONE_WAY_EFFICIENCY = 0.97`,
+`EXPORT_RESERVE_SOC_PCT = 30`, `MIN_CHARGE_POWER_W = 500`. The usable battery capacity is
+configurable (`battery_capacity_kwh`, first field of the config/options flow, default
+`DEFAULT_BATTERY_CAPACITY_KWH = 20.48`); the coordinator reads it via
+`NexusCoordinator.battery_capacity_kwh` for the tracker and every planner SOC conversion.
 
 ## 7. Exposed entities
 
@@ -617,3 +621,61 @@ unchanged: `_planner_action` still requires the live price to equal the slot's q
 
 **Tests:** `test_export_tax_switch_replans_instead_of_staying_unavailable` (toggle mid-quarter
 and after rollover), updated `test_replanning_keeps_active_quarter_and_projects_its_soc`.
+
+### 10.10 Battery capacity configurable as the first config field (default 20.48 kWh) — **IMPLEMENTED**
+
+**Why:** the 20 kWh Nexus module is nominally 20.48 kWh, and other configurations exist (up to
+~25–35 kWh). The planner converts between SOC and energy with the capacity, so a wrong value
+makes full charge/discharge blocks end short of their SOC target (e.g. a planned 100 % ending
+at 95 %). Making the capacity configurable doubles as a manual "correction factor": a slightly
+lower value makes the planner reach its SOC targets with less real energy.
+
+**Implemented:** new config-entry field `battery_capacity_kwh` (`CONF_BATTERY_CAPACITY`), the
+**first** field of the user step and the options flow (`config_flow.py::_config_schema`), range
+1–100 kWh, default `DEFAULT_BATTERY_CAPACITY_KWH = 20.48` (replaces the constant
+`BATTERY_CAPACITY_KWH = 20.8`). The coordinator exposes it as
+`NexusCoordinator.battery_capacity_kwh` (options override data, fallback = default, same
+`_number()` pattern as `fuse_limit_amps`) and uses it for the `BatteryTracker`, the active-slot
+SOC projection, `plan_quarters(capacity_kwh=...)` and the shadow dispatch settings. Options
+changes reload the integration, so the tracker and planner pick up a new value immediately.
+Translations in `strings.json` / `en.json` / `nl.json` (config + options steps).
+
+**Tests:** `tests/test_battery_capacity.py` (first schema field, default 20.48, range validation,
+options-over-data precedence, fallback on missing/garbage) and `battery_capacity_kwh` added to
+the required translation keys in `tests/test_manifest.py`.
+
+### 10.11 Auto-tracked capacity correction factor with toggle (default on) — **IMPLEMENTED**
+
+**Why:** a planned full charge can end below 100 % (or a full discharge above min SOC) because
+the real delivered energy differs from the 97 %-efficiency model (BMS taper near full, real
+capacity vs configured). §10.10 made the capacity configurable; this section adds an
+automatically tracked correction on top of it.
+
+**Mechanism:**
+
+- When a plan slot for the running quarter is committed (`_quarter_commitment`), the coordinator
+  records `_slot_soc_track = {"start", "soc_start"}`. When the next plan finds the committed
+  quarter has rolled over, `_update_capacity_factor()` computes the sample
+  `actual ΔSOC / predicted ΔSOC` for that slot (`_capacity_factor_sample`), skipping slots with
+  planned power < 500 W, predicted ΔSOC < 0.5 %, or no real movement (control off / manual), and
+  clamping each sample to [0.5, 1.5]. Samples fold into an EMA
+  (`CAPACITY_CORRECTION_ALPHA = 0.3`), clamped to `[CAPACITY_FACTOR_MIN, CAPACITY_FACTOR_MAX]` =
+  [0.8, 1.25].
+- Effective planning capacity = `battery_capacity_kwh / factor` — an undershoot (factor < 1)
+  makes the planner command *more* energy for the same SOC target, which is exactly what a
+  "configure the battery a little higher" manual correction does. The factor is persisted in
+  the tracker store (`capacity_factor` key in `_tracker_data()`; `state_from_dict` ignores it)
+  and reapplied to `tracker.capacity_kwh` on load.
+- `NexusCoordinator.effective_capacity_kwh` is used everywhere the capacity matters: the
+  `BatteryTracker`, the active-slot SOC projection, `plan_quarters(capacity_kwh=...)` and the
+  shadow dispatch settings. Plan metadata exposes `battery_capacity_kwh`,
+  `capacity_correction_factor` (null when disabled) and `effective_capacity_kwh`.
+- Toggle: switch `capacity_correction_enabled` (`SET_CAPACITY_CORRECTION`, default **true**,
+  `NexusCapacityCorrectionSwitch` in `switch.py`, translations in strings/en/nl). When off,
+  sampling is skipped and the effective capacity equals the configured capacity. Changing the
+  switch sets `_quarter_refresh_pending` in `set_setting()` so the plan regenerates.
+
+**Tests:** `tests/test_battery_capacity.py` — default on, sample gating/clamping, EMA update and
+clamps via `_update_capacity_factor`, skip cases (quarter still running, track mismatch,
+correction off, control off), `effective_capacity_kwh` enabled/disabled/clamped,
+`_tracker_data` persistence, `set_setting` replan trigger, switch toggle.

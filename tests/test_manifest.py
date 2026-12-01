@@ -65,6 +65,7 @@ def test_translations_include_all_phase_inputs_and_safety_outputs():
         Path(__file__).parents[1] / "custom_components" / "nexus_controller" / "translations"
     )
     required_keys = {
+        "battery_capacity_kwh",
         "grid_power_l1_entity",
         "grid_power_l2_entity",
         "grid_power_l3_entity",

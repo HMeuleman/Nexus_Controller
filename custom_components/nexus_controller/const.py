@@ -24,6 +24,7 @@ CONF_DISCHARGE_ENABLE: Final = "discharge_enable_entity"
 CONF_DISCHARGE_POWER: Final = "discharge_power_entity"
 CONF_INVERTER_POWER: Final = "inverter_power_entity"
 CONF_FUSE_LIMIT: Final = "fuse_limit_amps"
+CONF_BATTERY_CAPACITY: Final = "battery_capacity_kwh"
 CONF_HOUSE_POWER: Final = "house_power_entity"
 CONF_HEATPUMP_POWER: Final = "heatpump_power_entity"
 CONF_DEMAND_WEATHER: Final = "demand_weather_entity"
@@ -73,6 +74,7 @@ SET_CONTROL_ENABLED: Final = "control_enabled"
 SET_PLANNER_OVERRIDE: Final = "planner_override_enabled"
 SET_POWERSAVE_ENABLED: Final = "powersave_enabled"
 SET_SOLAR_ML_PLANNER: Final = "solar_ml_planner_enabled"
+SET_CAPACITY_CORRECTION: Final = "capacity_correction_enabled"
 SET_POWERSAVE_COOLDOWN: Final = "powersave_cooldown_min"
 SET_POWERSAVE_LEAD: Final = "powersave_lead_min"
 SET_POWERSAVE_INTERVAL: Final = "powersave_maintenance_interval_h"
@@ -124,6 +126,7 @@ SETTING_DEFAULTS: Final[dict[str, float | bool]] = {
     SET_PLANNER_OVERRIDE: True,
     SET_POWERSAVE_ENABLED: False,
     SET_SOLAR_ML_PLANNER: True,
+    SET_CAPACITY_CORRECTION: True,
     SET_POWERSAVE_COOLDOWN: 10.0,
     SET_POWERSAVE_LEAD: 5.0,
     SET_POWERSAVE_INTERVAL: 24.0,
@@ -131,7 +134,18 @@ SETTING_DEFAULTS: Final[dict[str, float | bool]] = {
     SET_POWERSAVE_MIN_SOC: 8.0,
 }
 DEFAULT_STORED_VALUE: Final = 0.10
-BATTERY_CAPACITY_KWH: Final = 20.8
+# Usable capacity of the 20 kWh Nexus module (nominal 20.48 kWh); configurable via
+# CONF_BATTERY_CAPACITY as the first field of the config/options flow.
+DEFAULT_BATTERY_CAPACITY_KWH: Final = 20.48
+# Auto-tracked capacity correction: EMA of the measured actual/predicted SOC ratio per
+# finished committed quarter. Effective planning capacity = configured / factor; the factor
+# is clamped so a few bad samples cannot run away.
+CAPACITY_FACTOR_MIN: Final = 0.8
+CAPACITY_FACTOR_MAX: Final = 1.25
+CAPACITY_FACTOR_SAMPLE_MIN: Final = 0.5
+CAPACITY_FACTOR_SAMPLE_MAX: Final = 1.5
+CAPACITY_CORRECTION_ALPHA: Final = 0.3
+CAPACITY_SAMPLE_MIN_SOC_DELTA_PCT: Final = 0.5
 ONE_WAY_EFFICIENCY: Final = 0.97
 ROUND_TRIP_EFFICIENCY: Final = ONE_WAY_EFFICIENCY**2
 PID_INTEGRAL_LIMIT_WS: Final = 5_000.0

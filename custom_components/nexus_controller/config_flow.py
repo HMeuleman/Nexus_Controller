@@ -9,6 +9,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 
 from .const import (
+    CONF_BATTERY_CAPACITY,
     CONF_BATTERY_POWER,
     CONF_BATTERY_SOC,
     CONF_CHARGE_ENABLE,
@@ -29,6 +30,7 @@ from .const import (
     CONF_SOLAR_FORECAST,
     CONF_SOLAR_HOURLY_TODAY,
     CONF_SOLAR_HOURLY_TOMORROW,
+    DEFAULT_BATTERY_CAPACITY_KWH,
     DEFAULT_FUSE_LIMIT_A,
     DEMAND_EXCLUDE_KEYS,
     DOMAIN,
@@ -70,6 +72,10 @@ def _config_schema(defaults: dict | None = None) -> vol.Schema:
     """Build entity mapping and phase safety settings form schema."""
     defaults = defaults or {}
     schema: dict = {
+        vol.Required(
+            CONF_BATTERY_CAPACITY,
+            default=defaults.get(CONF_BATTERY_CAPACITY, DEFAULT_BATTERY_CAPACITY_KWH),
+        ): vol.All(vol.Coerce(float), vol.Range(min=1, max=100)),
         vol.Required(
             CONF_GRID_POWER_L1, default=defaults.get(CONF_GRID_POWER_L1)
         ): _entity_selector("sensor"),

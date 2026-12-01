@@ -31,7 +31,13 @@ from homeassistant.util import dt as dt_util
 
 from .actuator import ActuatorError, BatteryActuator
 from .const import (
-    BATTERY_CAPACITY_KWH,
+    CAPACITY_CORRECTION_ALPHA,
+    CAPACITY_FACTOR_MAX,
+    CAPACITY_FACTOR_MIN,
+    CAPACITY_FACTOR_SAMPLE_MAX,
+    CAPACITY_FACTOR_SAMPLE_MIN,
+    CAPACITY_SAMPLE_MIN_SOC_DELTA_PCT,
+    CONF_BATTERY_CAPACITY,
     CONF_BATTERY_POWER,
     CONF_BATTERY_SOC,
     CONF_CHARGE_ENABLE,
@@ -50,6 +56,7 @@ from .const import (
     CONF_SOLAR_FORECAST,
     CONF_SOLAR_HOURLY_TODAY,
     CONF_SOLAR_HOURLY_TOMORROW,
+    DEFAULT_BATTERY_CAPACITY_KWH,
     DEFAULT_FUSE_LIMIT_A,
     DEFAULT_SAMPLE_INTERVAL_S,
     DEMAND_EXCLUDE_KEYS,
@@ -62,12 +69,14 @@ from .const import (
     LEGACY_MIN_MARGIN,
     LEGACY_PHASE_HEADROOM,
     MAX_BATTERY_POWER_W,
+    MIN_CHARGE_POWER_W,
     ONE_WAY_EFFICIENCY,
     PHASE_POWER_ENTITIES,
     PID_FILTER_ALPHA,
     PID_INTEGRAL_LIMIT_WS,
     PV_POWER_ENTITIES,
     ROUND_TRIP_EFFICIENCY,
+    SET_CAPACITY_CORRECTION,
     SET_CONTROL_ENABLED,
     SET_DIRECTION_DELAY,
     SET_DISCHARGE_OFFSET,
@@ -181,7 +190,9 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         self._planner_startup_ready = False
         self._quarter_status = "unavailable"
         self.settings: dict[str, float | bool] = self._initial_settings()
-        self.tracker = BatteryTracker(BATTERY_CAPACITY_KWH)
+        self._capacity_factor = 1.0
+        self._slot_soc_track: dict | None = None
+        self.tracker = BatteryTracker(self.effective_capacity_kwh)
         self.sample_estimator = SampleIntervalEstimator(DEFAULT_SAMPLE_INTERVAL_S)
         self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._powersave_store: Store = Store(
@@ -258,6 +269,14 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         stored = await self._store.async_load()
         if isinstance(stored, dict):
             self.tracker.state = BatteryTracker.state_from_dict(stored)
+            factor = stored.get("capacity_factor")
+            if (
+                isinstance(factor, (int, float))
+                and math.isfinite(factor)
+                and CAPACITY_FACTOR_MIN <= factor <= CAPACITY_FACTOR_MAX
+            ):
+                self._capacity_factor = float(factor)
+            self.tracker.capacity_kwh = self.effective_capacity_kwh
         demand = await self._demand_store.async_load()
         if isinstance(demand, dict) and demand.get("sources") == self._demand_source_list():
             self._demand_history.restore(demand)
@@ -335,7 +354,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         if self.settings[SET_POWERSAVE_ENABLED] or self._powersave_wake_pending:
             await self._async_set_inverter_power(True)
         await self._powersave_store.async_save(self._powersave_data())
-        await self._store.async_save(self.tracker.as_dict())
+        await self._store.async_save(self._tracker_data())
         await super().async_shutdown()
 
     async def async_start_planning(self) -> None:
@@ -398,6 +417,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             SET_SOLAR_ML_PLANNER,
             SET_NOM_CHARGE_MIN_SURPLUS_W,
             SET_NOM_DISCHARGE_MIN_DEMAND_W,
+            SET_CAPACITY_CORRECTION,
         ) and self.settings.get(key) != value:
             self._quarter_refresh_pending = True
         self.settings[key] = value
@@ -556,7 +576,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         self._schedule_experimental_quarter_plan(data, now, limits)
         self._update_demand_forecast(data, now)
         self._update_solar_forecast(data, now)
-        self._store.async_delay_save(self.tracker.as_dict, 60)
+        self._store.async_delay_save(self._tracker_data, 60)
         return data
 
     def _demand_sources(self) -> list[str | None]:
@@ -1223,6 +1243,8 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             or not isinstance(soc, (int, float))
         ):
             return
+        # A committed quarter that has just ended feeds the auto capacity correction.
+        self._update_capacity_factor(float(soc), forecast[0][0])
         tax = 0.0 if self.settings[SET_EXPORT_INCLUDES_TAX] else data.get("tax_used")
         if not isinstance(tax, (int, float)) or tax < 0:
             return
@@ -1319,7 +1341,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                     initial_soc = max(
                         reserve,
                         soc - power * duration / 1000 / ONE_WAY_EFFICIENCY
-                        / BATTERY_CAPACITY_KWH * 100,
+                        / self.effective_capacity_kwh * 100,
                     )
             elif power < 0:
                 if limits[0] is None or not math.isfinite(limits[0]) or limits[0] < 0:
@@ -1331,7 +1353,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                 initial_soc = min(
                     100.0,
                     soc + power * duration / 1000 * ONE_WAY_EFFICIENCY
-                    / BATTERY_CAPACITY_KWH * 100,
+                    / self.effective_capacity_kwh * 100,
                 )
             planning_forecast = forecast[1:]
             planning_taxes = forecast_taxes[1:]
@@ -1340,7 +1362,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             result = await self.hass.async_add_executor_job(
                 lambda: plan_quarters(
                     [price for _, price, _ in planning_forecast],
-                    capacity_kwh=BATTERY_CAPACITY_KWH,
+                    capacity_kwh=self.effective_capacity_kwh,
                     initial_soc_pct=initial_soc,
                     min_soc_pct=minimum_soc,
                     max_power_w=MAX_BATTERY_POWER_W,
@@ -1378,6 +1400,13 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             "nom_charge_min_surplus_w": round(nom_charge_min, 1),
             "nom_discharge_min_demand_w": round(nom_discharge_min, 1),
             "planner_strategy": result.strategy,
+            "battery_capacity_kwh": round(self.battery_capacity_kwh, 4),
+            "capacity_correction_factor": (
+                round(getattr(self, "_capacity_factor", 1.0), 4)
+                if self.settings.get(SET_CAPACITY_CORRECTION, True)
+                else None
+            ),
+            "effective_capacity_kwh": round(self.effective_capacity_kwh, 4),
             "limitations": (
                 "Best of DP contiguous cycles and peak-first greedy (max 3 peaks); bounded "
                 "inventory levels; per-slot predicted house demand with NOM gated off where "
@@ -1441,6 +1470,13 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                 str(slot.get("charge_source") or "none"),
                 str(slot.get("discharge_mode") or "none"),
             )
+        # Remember the SOC at the start of the running quarter to measure the planned
+        # slot's predicted end SOC against reality when the quarter rolls over.
+        if forecast[0][0] <= now:
+            start_ts = forecast[0][0].timestamp()
+            track = getattr(self, "_slot_soc_track", None)
+            if not isinstance(track, dict) or track.get("start") != start_ts:
+                self._slot_soc_track = {"start": start_ts, "soc_start": float(soc)}
         data["experimental_quarter_plan"] = "experimental"
 
     def _planner_solar_source(self) -> str:
@@ -1696,7 +1732,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                 ),
                 MAX_BATTERY_POWER_W,
             ),
-            capacity_kwh=BATTERY_CAPACITY_KWH,
+            capacity_kwh=self.effective_capacity_kwh,
         )
 
     def _tuning(self) -> PIDTuning:
@@ -2351,6 +2387,84 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             )
         except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
             return idle
+
+    @property
+    def battery_capacity_kwh(self) -> float:
+        """Usable battery capacity (kWh) from the config entry, default 20.48."""
+        return self._number(CONF_BATTERY_CAPACITY, DEFAULT_BATTERY_CAPACITY_KWH)
+
+    @property
+    def effective_capacity_kwh(self) -> float:
+        """Capacity used for planning: configured capacity divided by the tracked factor."""
+        configured = self.battery_capacity_kwh
+        if not self.settings.get(SET_CAPACITY_CORRECTION, True):
+            return configured
+        factor = getattr(self, "_capacity_factor", 1.0)
+        if not isinstance(factor, (int, float)) or not math.isfinite(factor) or factor <= 0:
+            factor = 1.0
+        factor = min(max(factor, CAPACITY_FACTOR_MIN), CAPACITY_FACTOR_MAX)
+        return configured / factor
+
+    def _tracker_data(self) -> dict:
+        """Persisted tracker state plus the auto-tracked capacity correction factor."""
+        return {**self.tracker.as_dict(), "capacity_factor": round(self._capacity_factor, 6)}
+
+    @staticmethod
+    def _capacity_factor_sample(
+        power_w: float, soc_start: float, soc_end_plan: float, soc_now: float
+    ) -> float | None:
+        """Measured actual/predicted SOC ratio for one finished slot, or None to skip."""
+        predicted = soc_end_plan - soc_start
+        if abs(power_w) < MIN_CHARGE_POWER_W or abs(predicted) < CAPACITY_SAMPLE_MIN_SOC_DELTA_PCT:
+            return None
+        actual = soc_now - soc_start
+        if abs(actual) < 0.2:
+            # The battery barely moved: control was likely off or in manual mode.
+            return None
+        sample = actual / predicted
+        return min(max(sample, CAPACITY_FACTOR_SAMPLE_MIN), CAPACITY_FACTOR_SAMPLE_MAX)
+
+    def _update_capacity_factor(self, soc: float, current_quarter_start: datetime) -> None:
+        """Fold the finished committed quarter into the EMA capacity correction factor."""
+        if not self.settings.get(SET_CAPACITY_CORRECTION, True):
+            return
+        if not self.settings.get(SET_CONTROL_ENABLED, False):
+            return
+        if getattr(self, "_manual_mode", None):
+            return
+        commitment = getattr(self, "_quarter_commitment", None)
+        track = getattr(self, "_slot_soc_track", None)
+        if not isinstance(commitment, dict) or not isinstance(track, dict):
+            return
+        try:
+            committed_start = datetime.fromisoformat(commitment["forecast_start"]).astimezone(UTC)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return
+        if committed_start.timestamp() == current_quarter_start.timestamp():
+            return  # the committed quarter is still running
+        if track.get("start") != committed_start.timestamp():
+            return
+        sample = self._capacity_factor_sample(
+            float(commitment.get("power_w") or 0.0),
+            float(track.get("soc_start")),
+            float(commitment.get("soc_pct")),
+            soc,
+        )
+        self._slot_soc_track = None
+        if sample is None:
+            return
+        factor = getattr(self, "_capacity_factor", 1.0) + CAPACITY_CORRECTION_ALPHA * (
+            sample - getattr(self, "_capacity_factor", 1.0)
+        )
+        self._capacity_factor = min(max(factor, CAPACITY_FACTOR_MIN), CAPACITY_FACTOR_MAX)
+        self.tracker.capacity_kwh = self.effective_capacity_kwh
+        self._store.async_delay_save(self._tracker_data, 60)
+        _LOGGER.info(
+            "Capacity correction factor updated to %.4f (sample %.4f); effective capacity %.3f kWh",
+            self._capacity_factor,
+            sample,
+            self.effective_capacity_kwh,
+        )
 
     def _number(self, key: str, default: float) -> float:
         """Return a configured numeric option or its safe default."""

@@ -5,6 +5,7 @@
         "title": "Nexus Controller",
         "description": "Positive phase power means grid import; negative means export. Strategy settings are available as entities after setup.",
         "data": {
+          "battery_capacity_kwh": "Battery capacity (kWh, usable; 20.48 for the 20 kWh Nexus module)",
           "grid_power_l1_entity": "Grid power phase L1 sensor (W; positive is import, negative is export)",
           "grid_power_l2_entity": "Grid power phase L2 sensor (W; positive is import, negative is export)",
           "grid_power_l3_entity": "Grid power phase L3 sensor (W; positive is import, negative is export)",
@@ -46,6 +47,7 @@
       "init": {
         "title": "Entity mappings",
         "data": {
+          "battery_capacity_kwh": "Battery capacity (kWh, usable; 20.48 for the 20 kWh Nexus module)",
           "grid_power_l1_entity": "Grid power phase L1 sensor (W; positive is import, negative is export)",
           "grid_power_l2_entity": "Grid power phase L2 sensor (W; positive is import, negative is export)",
           "grid_power_l3_entity": "Grid power phase L3 sensor (W; positive is import, negative is export)",
@@ -155,7 +157,8 @@
     "solar_ml_planner_enabled": {"name": "Use ML solar hourly forecast in planner"},
       "manual_charge": {"name": "Manual maximum charge"},
       "manual_discharge": {"name": "Manual maximum discharge"},
-      "export_includes_tax": {"name": "Exported energy paid including tax"}
+      "export_includes_tax": {"name": "Exported energy paid including tax"},
+      "capacity_correction_enabled": {"name": "Auto battery capacity correction"}
     }
   }
 }
