@@ -15,6 +15,12 @@ A Home Assistant integration that runs a Zonneplan Nexus home battery (modified 
 - Works with the Solis Modbus force charge/discharge switches and power numbers (`rc_force_battery_charge`, `rc_force_battery_discharge` and their power entities).
 - Optionally powers down the inverter during suitable idle periods, with scheduled wake-up and battery-protection checks.
 
+## Requirements
+
+- **Zonneplan Nexus home battery** (modified Solis S6-EH3P10K-H-ZP inverter) — this integration only works with the Nexus battery.
+- **Solis Modbus integration** — required; without it the battery cannot be controlled at all. The integration drives the `rc_force_battery_charge` / `rc_force_battery_discharge` switches and their power numbers.
+- **Zonneplan integration** — preferred, mainly for the dynamic prices: its quarter-hour tariff sensor also carries `price_tax_excluded`, so the exact tax per slot is known for planning and for valuing export.
+
 ## Installation
 
 In current Home Assistant versions **Marketplace** is part of the **Settings** menu; in earlier versions it was a sidebar entry called **HACS** — the steps are the same. The repository is not in the default catalog, so add it as a custom repository:
