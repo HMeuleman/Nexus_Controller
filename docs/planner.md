@@ -117,7 +117,8 @@ Every control sample (`_refresh` pipeline, `coordinator.py:537-548`):
        reports within `max(120 s, 3 × sample interval)`;
      - `power_w > 0`, `discharge_mode == "nom"`, SOC > min → discharge capped at
        `min(plan power, max_discharge, demand, 10 kW)` (NOM);
-     - `power_w > 0`, `discharge_mode == "export"`, SOC > export reserve → discharge
+     - `power_w > 0`, `discharge_mode == "export"`, SOC > export reserve (or SOC > min SOC
+       when the slot carries `export_below_reserve_ok`, §10.16) → discharge
        `min(plan power, max_discharge, 10 kW)`;
      - `power_w < 0`, `charge_source == "solar"` → charge capped at measured surplus and PV;
      - `power_w < 0`, `charge_source == "grid"` → charge `min(-power, max_charge, 10 kW)`;
@@ -781,3 +782,71 @@ slot goes from −9062 W to 0 W under either freeze.
 dropped on quote mismatch, 0/missing = running quarter only, reduced on min-earnings change.
 Replay: `sim/planner_replay.py --freeze-exempt nom` (exempts all NOM blocks, not only NOM
 charge, from the freeze emulation).
+
+### 10.16 Price-aware export below the export reserve (2027 mode) — **IMPLEMENTED**
+
+**Why:** when the export price does not include tax (2027 rules), the export reserve is 30 %
+and below it the planner used to cap discharge at the NOM gate (`house − solar`): export was
+forbidden outright. During an exceptional price peak (2026-12-03, prices > 1.15 €/kWh for
+hours) NOM alone cannot absorb the whole battery, so the energy below the reserve either
+idled or was exported much later at lower prices — even though the peak's net sale price
+(price − tax ≈ 1.05–1.15) still cleared the stored value + margin by a wide margin. Replay of
+that day in 2027 mode showed the planner correctly *not* charging at 16:00 UTC (the tax makes
+the round trip unprofitable, unlike in 2026 mode where the peak strategy inserted −9062 W), but
+it stopped discharging at the 30 % reserve instead of emptying the battery through the peak.
+
+**Behavior:**
+
+1. `plan_quarters` computes a floor `export_floor = initial_value_eur_per_kwh +
+   min_profit_eur_per_kwh` (the stored value plus the minimum margin; `None` when no stored
+   value is given → below-reserve export stays forbidden, previous behavior). A slot whose
+   **net sale price `price − export_tax ≥ export_floor`** may export at full power even below
+   the export reserve. The rule is self-limiting: in normal 2027 operation the taxed sale price
+   (e.g. 0.39 at an evening price of 0.50) stays below the floor (~0.88), so the reserve
+   still protects self-consumption; only extreme peaks clear it. To keep the DP's work
+   bounded, only the top `max(4, count // 20)` qualifying slots by net sale price are
+   eligible. Applied in the DP's `sale_limit`, the peak planner's `sale_cap_at`, and the
+   §10.7 terminal-slot boost. `QuarterPlan` exposes the floor as
+   `export_floor_eur_per_kwh`.
+2. The coordinator annotates every plan slot (frozen slots included, using the current quotes)
+   with `export_below_reserve_ok = (price_eur_kwh − export_tax_eur_kwh ≥ export_floor)` and
+   publishes `export_below_reserve_floor_eur_kwh` in the plan metadata. The freeze-window SOC
+   projection clamps such frozen export slots at `min_soc` instead of the reserve.
+3. Execution (`current_plan_dispatch`): `discharge_mode == "export"` dispatches when
+   `SOC > export_reserve` as before, **or** when the slot carries
+   `export_below_reserve_ok: true` and `SOC > min_soc`. The flag is the planner's decision
+   (planning-time economics); execution only re-checks the hard SOC floor.
+4. The per-cycle margin filters are unchanged: a below-reserve export still has to clear
+   `min_profit` against the energy's cost in the DP/peak accounting, so the relaxation cannot
+   trigger loss-making sales.
+
+**Tests:** `tests/test_quarter_planner.py` — `test_export_below_reserve_allowed_when_net_sale_clears_floor`
+(allowed / blocked / boundary `==`), `test_export_below_reserve_needs_a_stored_value`,
+`test_dispatch_allows_export_below_reserve_only_with_flag`,
+`test_coordinator_marks_slots_eligible_for_below_reserve_export`; updated
+`test_peak_respects_nom_sale_cap_below_export_reserve`,
+`test_terminal_discharge_below_reserve_stays_nom_capped`,
+`test_nom_discharge_gate_blocks_sale_at_or_below_min_demand`,
+`test_diagnostic_planner_uses_conditional_export_reserve` and the randomized reserve
+invariant to use a floor above the sale price (NOM path preserved).
+
+### 10.17 Peak planner rejects charge sources that cannot clear the peak margin — **IMPLEMENTED**
+
+**Why:** the peak planner's per-peak acceptance is a *blended* margin (`gain / sold ≥
+min_profit`), where `sold` includes cheap existing inventory. A loss-making marginal charge
+(e.g. 2026-12-03 16:00 UTC: grid charge at 1.165 €/kWh to serve a peak selling at
+1.256 − 0.11 tax = 1.145, round trip ≈ −0.09 €/kWh) can hide behind that cheap inventory and
+pass the blended check — the exact mechanism behind the −9062 W charge of §10.15. §10.16 made
+it worse in 2027 mode, because below-reserve export gives the peak more sellable energy and
+thus more dilution.
+
+**Behavior:** when sourcing a peak, charge opportunities whose cost exceeds
+`(full_price[seed] − min_profit) × efficiency²` are skipped — a necessary condition for the
+marginal round trip (buy at `cost`, sell at the peak's own sale price, losing `η²`) to clear
+the margin. Cheap charge moments (night troughs, solar surplus) are unaffected. The DP path
+already rejected such cycles on its own; with this filter the peak candidate no longer wins
+by inserting them, so at the 2026-12-03 16:00 UTC tick both 2026 and 2027 modes plan 0 W there
+and discharge 16:15–17:30 at full power instead.
+
+**Tests:** `tests/test_quarter_planner.py::test_peak_planner_rejects_charges_that_cannot_clear_the_peak_margin`
+(loss-making charge idle, cheap charge still sourced).

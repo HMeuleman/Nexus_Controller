@@ -1366,7 +1366,10 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                     solar_power = (solar_values[index] or 0.0) * 1000 / duration
                     capped = min(capped, max(0.0, (house_forecast_w[index] or 0.0) - solar_power))
                 reserve = (
-                    export_reserve if slot.get("discharge_mode") == "export" else minimum_soc
+                    export_reserve
+                    if slot.get("discharge_mode") == "export"
+                    and not slot.get("export_below_reserve_ok")
+                    else minimum_soc
                 )
                 if initial_soc > reserve:
                     initial_soc = max(
@@ -1444,6 +1447,11 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             "nom_discharge_min_demand_w": round(nom_discharge_min, 1),
             "planner_strategy": result.strategy,
             "plan_freeze_quarters": freeze_quarters,
+            "export_below_reserve_floor_eur_kwh": (
+                round(result.export_floor_eur_per_kwh, 4)
+                if result.export_floor_eur_per_kwh is not None
+                else None
+            ),
             "battery_capacity_kwh": round(self.battery_capacity_kwh, 4),
             "capacity_correction_factor": (
                 round(getattr(self, "_capacity_factor", 1.0), 4)
@@ -1479,9 +1487,18 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                 ],
             ],
         }
+        export_floor = result.export_floor_eur_per_kwh
         for slot, solar, house_w_slot in zip(
             self.experimental_quarter_plan["slots"], solar_values, house_forecast_w, strict=True
         ):
+            # Price-aware export below the reserve (docs/planner.md §10.16): the slot
+            # may be dispatched as export below the reserve when its net sale price
+            # still clears the planner's floor (stored value + min earnings).
+            slot["export_below_reserve_ok"] = bool(
+                export_floor is not None
+                and float(slot["price_eur_kwh"]) - float(slot["export_tax_eur_kwh"]) + 1e-9
+                >= export_floor
+            )
             slot["solar_forecast_kwh"] = solar
             slot["demand_forecast_w"] = house_w_slot
             solar_w_slot = solar * 1000 / slot["duration_hours"] if solar is not None else None

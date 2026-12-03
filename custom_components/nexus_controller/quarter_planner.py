@@ -33,6 +33,10 @@ class QuarterPlan:
     profit_eur: float
     charge_source: tuple[str, ...] = ()
     strategy: str = "dp"
+    # Sale-price floor (EUR/kWh net of export tax) above which export discharge is
+    # allowed even below the export reserve: stored value + min profit. None means
+    # the caller gave no stored value and below-reserve export stays forbidden.
+    export_floor_eur_per_kwh: float | None = None
 
 
 def measurement_ages_fresh(
@@ -123,7 +127,12 @@ def current_plan_dispatch(
                     min(power, max_discharge_w, demand, MAX_BATTERY_POWER_W),
                     "high_price_no_solar_reduce_import",
                 )
-        if discharge_mode == "export" and soc_pct > export_reserve_soc_pct:
+        if discharge_mode == "export" and (
+            soc_pct > export_reserve_soc_pct
+            # Price-aware export below the reserve (§10.16): the planner flagged the
+            # slot because its net sale price still clears stored value + min profit.
+            or (slot.get("export_below_reserve_ok") is True and soc_pct > min_soc_pct)
+        ):
             return DispatchPlan(
                 "discharge", min(power, max_discharge_w, MAX_BATTERY_POWER_W), "planned_export"
             )
@@ -358,6 +367,32 @@ def plan_quarters(
         solar_kwh[index] * 1000 / hours[index] if solar_kwh is not None else 0.0
         for index in range(count)
     ]
+    # Price-aware export below the reserve (docs/planner.md §10.16): a slot whose
+    # net sale price still clears stored value + min profit may export even below
+    # the export reserve, because NOM alone cannot absorb the whole battery there.
+    # Only the top few qualifying slots (by net sale price) are eligible, so the DP
+    # does not evaluate below-reserve sell blocks for every high-price slot.
+    export_floor = (
+        initial_value_eur_per_kwh + min_profit_eur_per_kwh
+        if initial_value_eur_per_kwh is not None
+        else None
+    )
+    if export_floor is not None:
+        export_ok_slots = set(
+            sorted(
+                (
+                    index
+                    for index in range(count)
+                    if prices[index] - taxes[index] + 1e-9 >= export_floor
+                ),
+                key=lambda index: (-(prices[index] - taxes[index]), index),
+            )[: max(4, count // 20)]
+        )
+    else:
+        export_ok_slots = set()
+
+    def export_below_reserve_ok(index: int) -> bool:
+        return index in export_ok_slots
     solar_surplus = []
     for index in range(count):
         # NOM-charge gate: solar surplus usable for charging is zero when the
@@ -487,9 +522,12 @@ def plan_quarters(
         return min(
             max_power_w,
             *(
-                # NOM-discharge gate: no NOM sale where the prediction is missing
-                # or the predicted demand does not exceed the threshold.
-                0.0
+                # Price-aware export below the reserve (§10.16) takes precedence
+                # over the NOM-discharge gate: no NOM sale where the prediction is
+                # missing or the predicted demand does not exceed the threshold.
+                max_power_w
+                if export_below_reserve_ok(index)
+                else 0.0
                 if not house_known[index] or house_w[index] <= nom_discharge_min_demand_w
                 else max(0.0, house_w[index] - solar_w[index])
                 for index in range(start, end)
@@ -736,6 +774,8 @@ def plan_quarters(
         def sale_cap_at(index: int, soc_pct: float) -> float:
             if export_reserve_soc_pct is None or soc_pct + 1e-9 >= export_reserve_soc_pct:
                 return max_power_w
+            if export_below_reserve_ok(index):
+                return max_power_w
             if not house_known[index] or house_w[index] <= nom_discharge_min_demand_w:
                 return 0.0
             return min(max_power_w, max(0.0, house_w[index] - solar_w[index]))
@@ -834,9 +874,16 @@ def plan_quarters(
                                 )
                             )
                     opportunities.sort(key=lambda item: (item[0], item[1]))
+                    # §10.17: a charge opportunity must at least be able to clear the
+                    # margin against the peak's own sale price on the round trip;
+                    # otherwise the blended gain/sold check would let cheap existing
+                    # inventory mask a loss-making marginal charge.
+                    max_source_cost = (full_price[seed] - min_profit_eur_per_kwh) * eff * eff
                     for cost, index, ac_max, kind in opportunities:
                         if need_ac <= 1e-9:
                             break
+                        if cost > max_source_cost + 1e-12:
+                            continue
                         if peak_powers[index] != 0:
                             continue
                         # A charge at `index` raises the SOC on the whole tail;
@@ -1007,6 +1054,8 @@ def plan_quarters(
                 soc_at_end = before[end]
                 if export_reserve_soc_pct is None or soc_at_end + 1e-9 >= export_reserve_soc_pct:
                     cap = max_power_w
+                elif export_below_reserve_ok(end):
+                    cap = max_power_w
                 elif not house_known[end] or house_w[end] <= nom_discharge_min_demand_w:
                     cap = 0.0
                 else:
@@ -1054,4 +1103,6 @@ def plan_quarters(
         elif abs(value - 100) < 1e-8:
             value = 100.0
         soc.append(value)
-    return QuarterPlan(tuple(powers), tuple(soc), profit, tuple(charge_sources), strategy)
+    return QuarterPlan(
+        tuple(powers), tuple(soc), profit, tuple(charge_sources), strategy, export_floor
+    )

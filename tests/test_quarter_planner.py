@@ -705,7 +705,12 @@ def test_randomized_below_minimum_plans_preserve_real_soc_and_discharge_limit(us
         )
 
         previous = initial
-        for power, soc, duration in zip(plan.power_w, plan.soc_pct, durations, strict=True):
+        # §10.16: below the reserve, discharge above the NOM gate is only allowed in
+        # slots whose net sale price clears the floor (stored value + min profit).
+        floor = 0.25 + 0.15
+        for index, (power, soc, duration) in enumerate(
+            zip(plan.power_w, plan.soc_pct, durations, strict=True)
+        ):
             assert abs(power) <= 10_000 + 1e-7
             expected = previous + (-power * 0.97 if power < 0 else -power / 0.97) * duration / 208
             assert soc == pytest.approx(expected, abs=1e-6)
@@ -714,7 +719,7 @@ def test_randomized_below_minimum_plans_preserve_real_soc_and_discharge_limit(us
                 assert previous > 10
                 assert soc >= 10 - 1e-7
                 if power > 500:
-                    assert soc >= 30 - 1e-7
+                    assert soc >= 30 - 1e-7 or prices[index] - 0.11 + 1e-9 >= floor
             previous = soc
 
 
@@ -1773,7 +1778,7 @@ def test_diagnostic_planner_uses_conditional_export_reserve():
             SET_EXPORT_INCLUDES_TAX: True,
             SET_TAX: 0.11,
         },
-        tracker=SimpleNamespace(state=SimpleNamespace(stored_value=0.30)),
+        tracker=SimpleNamespace(state=SimpleNamespace(stored_value=0.60)),
         demand_details={
             "slots": [
                 {"start": start.isoformat(), "total_w": 500.0},
@@ -3217,10 +3222,13 @@ def test_nom_discharge_gate_blocks_sale_at_or_below_min_demand():
         min_soc_pct=10.0,
         max_power_w=10_000.0,
         efficiency=1.0,
-        min_profit_eur_per_kwh=0.0,
-        export_tax_eur_per_kwh=0.0,
+        min_profit_eur_per_kwh=0.05,
+        export_tax_eur_per_kwh=0.11,
         export_reserve_soc_pct=30.0,
-        initial_value_eur_per_kwh=0.0,
+        # §10.16 floor = 0.42 + 0.05 = 0.47: above the taxed export price (0.39) so
+        # below the reserve only the NOM gate applies, while the NOM sale (0.5)
+        # still clears the margin against the stored value.
+        initial_value_eur_per_kwh=0.42,
     )
     # Demand 3000 W > 200 W -> NOM discharge capped at 3000 W per slot.
     allowed = plan_quarters(
@@ -3437,7 +3445,8 @@ def test_peak_respects_nom_sale_cap_below_export_reserve():
         "export_tax_eur_per_kwh": 0.0,
         "house_load_w": 1000.0,
         "export_reserve_soc_pct": 30.0,
-        "initial_value_eur_per_kwh": 0.0,
+        # Floor 0.7 stays above the 0.5 sale price: below the reserve only NOM applies.
+        "initial_value_eur_per_kwh": 0.6,
     }
     below = plan_quarters([0.10, 0.50], initial_soc_pct=10.0, **arguments)
     assert below.power_w[1] == pytest.approx(1000.0)  # NOM cap, not 10 kW
@@ -3526,7 +3535,8 @@ def test_terminal_discharge_below_reserve_stays_nom_capped():
         export_tax_eur_per_kwh=0.0,
         house_load_w=1000.0,
         export_reserve_soc_pct=30.0,
-        initial_value_eur_per_kwh=0.0,
+        # Floor 0.7 stays above the 0.5 sale price: below the reserve only NOM applies.
+        initial_value_eur_per_kwh=0.6,
     )
 
     assert result.power_w[1] == pytest.approx(1000.0)  # NOM gate, not 10 kW
@@ -3885,3 +3895,156 @@ def test_freeze_reduced_to_running_quarter_when_min_earnings_changed():
     slots = plan["slots"]
     assert slots[0]["power_w"] == 8000.0
     assert slots[1]["power_w"] != 7000.0
+
+
+def test_export_below_reserve_allowed_when_net_sale_clears_floor():
+    """§10.16: below the reserve, a slot whose net sale price still clears
+    stored value + min profit may export at full power (NOM cannot absorb it all)."""
+    settings = {
+        "capacity_kwh": 20.0,
+        "initial_soc_pct": 25.0,  # below the 30 % reserve
+        "min_soc_pct": 10.0,
+        "max_power_w": 10_000.0,
+        "efficiency": 1.0,
+        "min_profit_eur_per_kwh": 0.08,
+        "export_tax_eur_per_kwh": 0.11,
+        "export_reserve_soc_pct": 30.0,
+        "initial_value_eur_per_kwh": 0.50,  # floor = 0.58
+        "house_load_w": 0.0,
+    }
+    # Slot 0 price 0.65 keeps a charge cycle unprofitable (0.69 - 0.65 < 0.08), so
+    # the sale comes from existing inventory. Slot 1: sale 0.80 - 0.11 = 0.69
+    # >= 0.58 -> full export below the reserve.
+    result = plan_quarters([0.65, 0.80], **settings)
+    assert result.export_floor_eur_per_kwh == pytest.approx(0.58)
+    assert result.power_w == pytest.approx((0.0, 10_000.0))
+    assert result.soc_pct[-1] == pytest.approx(12.5)  # 2.5 kWh of 20 kWh
+    # Slot 1 sale 0.60 - 0.11 = 0.49 < 0.58 -> no discharge below the reserve.
+    blocked = plan_quarters([0.65, 0.60], **settings)
+    assert blocked.power_w == (0.0, 0.0)
+    # Boundary: sale exactly equal to the floor is allowed.
+    boundary = plan_quarters([0.65, 0.69], **settings)
+    assert boundary.power_w[1] == pytest.approx(10_000.0)
+
+
+def test_export_below_reserve_needs_a_stored_value():
+    """§10.16: without a stored value the floor is unknown and below-reserve
+    export stays forbidden (previous behavior)."""
+    result = plan_quarters(
+        [0.20, 0.80],
+        capacity_kwh=20.0,
+        initial_soc_pct=25.0,
+        min_soc_pct=10.0,
+        max_power_w=10_000.0,
+        efficiency=1.0,
+        min_profit_eur_per_kwh=0.08,
+        export_tax_eur_per_kwh=0.11,
+        export_reserve_soc_pct=30.0,
+        house_load_w=0.0,
+    )
+    assert result.export_floor_eur_per_kwh is None
+    assert result.power_w == (0.0, 0.0)
+
+
+def test_dispatch_allows_export_below_reserve_only_with_flag():
+    """§10.16 execution gate: export below the reserve needs the slot flag and
+    SOC above min SOC; above the reserve no flag is needed."""
+    now = datetime(2026, 11, 9, 12, 5, tzinfo=UTC)
+    slot = {
+        "start": now.isoformat(),
+        "duration_hours": 0.25,
+        "power_w": 5000.0,
+        "charge_source": "none",
+        "discharge_mode": "export",
+        "export_below_reserve_ok": True,
+    }
+    inputs = {
+        "now": now,
+        "soc_pct": 20.0,  # below the 30 % reserve, above min SOC
+        "min_soc_pct": 10.0,
+        "export_reserve_soc_pct": 30.0,
+        "max_charge_w": 10_000.0,
+        "max_discharge_w": 10_000.0,
+        "grid_import_w": 500.0,
+        "battery_power_w": 0.0,
+        "measurement_ages_s": (0, 0, 0, 0, 0),
+        "max_measurement_age_s": 120.0,
+    }
+    assert current_plan_dispatch(slot, **inputs).mode == "discharge"
+    # Without the flag the reserve still blocks export.
+    no_flag = {**slot, "export_below_reserve_ok": False}
+    assert current_plan_dispatch(no_flag, **inputs).mode == "idle"
+    del no_flag["export_below_reserve_ok"]
+    assert current_plan_dispatch(no_flag, **inputs).mode == "idle"
+    # With the flag, SOC at/below min SOC still blocks discharge.
+    assert current_plan_dispatch(slot, **{**inputs, "soc_pct": 10.0}).mode == "idle"
+    # Above the reserve the flag is not needed.
+    assert current_plan_dispatch(no_flag, **{**inputs, "soc_pct": 50.0}).mode == "discharge"
+
+
+def test_coordinator_marks_slots_eligible_for_below_reserve_export():
+    """§10.16: plan slots carry export_below_reserve_ok from the quoted net sale
+    price vs the planner floor, and the floor is exposed in the plan metadata."""
+    now = datetime(2026, 11, 9, 12, 5, tzinfo=UTC)
+    start = now.replace(minute=15)
+    second = start + timedelta(minutes=15)
+
+    async def executor(function):
+        return function()
+
+    coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
+        price_forecast=[(start, 0.20), (second, 0.70)],
+        price_forecast_taxes={start: 0.11, second: 0.11},
+        settings={
+            SET_MIN_DISCHARGE_SOC: 10,
+            SET_MIN_EARNINGS: 0.15,
+            SET_EXPORT_INCLUDES_TAX: False,
+            SET_TAX: 0.11,
+        },
+        tracker=SimpleNamespace(state=SimpleNamespace(stored_value=0.30)),
+        demand_details={"slots": []},
+        hass=SimpleNamespace(async_add_executor_job=executor),
+        _experimental_solar_quarters=lambda moment, source="ml": {},
+        _planner_solar_source=lambda: "ml",
+    )
+    data = {CONF_BATTERY_SOC: 50.0, "tax_used": 0.11}
+    asyncio.run(
+        NexusCoordinator._async_experimental_quarter_plan(coordinator, data, now, (10000, 10000))
+    )
+    plan = coordinator.experimental_quarter_plan
+    # floor = 0.30 + 0.15 = 0.45; slot quotes: 0.20 - 0.11 = 0.09, 0.70 - 0.11 = 0.59
+    assert plan["export_below_reserve_floor_eur_kwh"] == pytest.approx(0.45)
+    flags = [slot["export_below_reserve_ok"] for slot in plan["slots"]]
+    assert flags[0] is False
+    assert flags[1] is True
+
+
+def test_peak_planner_rejects_charges_that_cannot_clear_the_peak_margin():
+    """§10.17: a charge whose cost exceeds (peak sale - min_profit) * eff^2 must not
+    be sourced for a peak, even when cheap existing inventory makes the blended
+    gain/sold margin pass (the 2026-12-03 16:00 UTC case: charge at 1.165 for a
+    peak selling at 1.256 - 0.11 tax)."""
+    settings = {
+        "capacity_kwh": 10.0,
+        "initial_soc_pct": 30.0,
+        "min_soc_pct": 10.0,
+        "max_power_w": 10_000.0,
+        "efficiency": 0.97,
+        "min_profit_eur_per_kwh": 0.08,
+        "export_tax_eur_per_kwh": 0.11,
+        "export_reserve_soc_pct": 10.0,
+        "initial_value_eur_per_kwh": 0.50,
+        "house_load_w": 0.0,
+    }
+    # Slot 0 costs 1.165; peak slots sell at 1.256 - 0.11 = 1.145. The marginal
+    # round trip (1.145 - 1.165 / 0.97^2 < 0) is a loss, so slot 0 must stay idle.
+    result = plan_quarters([1.165, 1.256, 1.256], **settings)
+    assert result.power_w[0] == 0.0
+    assert sum(1 for p in result.power_w if p > 0) >= 1
+    # Control: a cheap charge slot (0.30) is still sourced for the peak.
+    cheap = plan_quarters([0.30, 1.256, 1.256], **settings)
+    assert cheap.power_w[0] == pytest.approx(-10_000.0)
+    assert sum(1 for p in cheap.power_w if p > 0) >= 1
