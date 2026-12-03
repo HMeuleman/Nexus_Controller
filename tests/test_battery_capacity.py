@@ -99,6 +99,7 @@ def _tracking_coordinator(
                 SET_CONTROL_ENABLED: control,
             }
             self._capacity_factor = factor
+            self._export_tax_auto_off_done = False
             self._slot_soc_track = track
             self._quarter_commitment = commitment
             self._manual_mode = None

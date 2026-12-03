@@ -905,6 +905,7 @@ def test_main_control_loop_skips_writes_while_inverter_is_not_ready():
         _update_solar_forecast=MagicMock(),
         _store=SimpleNamespace(async_delay_save=MagicMock()),
         _tracker_data=lambda: {},
+        _maybe_auto_disable_export_tax=lambda *args, **kwargs: None,
         tracker=SimpleNamespace(as_dict=lambda: {}),
     )
 

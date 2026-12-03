@@ -62,6 +62,7 @@ from .const import (
     DEMAND_EXCLUDE_KEYS,
     DOMAIN,
     EXPORT_RESERVE_SOC_PCT,
+    EXPORT_TAX_AUTO_OFF_DATE,
     INPUT_SENSOR_ENTITIES,
     LEGACY_CHARGE_PRICE_BELOW,
     LEGACY_CYCLE_COST,
@@ -191,6 +192,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         self._quarter_status = "unavailable"
         self.settings: dict[str, float | bool] = self._initial_settings()
         self._capacity_factor = 1.0
+        self._export_tax_auto_off_done = False
         self._slot_soc_track: dict | None = None
         self.tracker = BatteryTracker(self.effective_capacity_kwh)
         self.sample_estimator = SampleIntervalEstimator(DEFAULT_SAMPLE_INTERVAL_S)
@@ -276,6 +278,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                 and CAPACITY_FACTOR_MIN <= factor <= CAPACITY_FACTOR_MAX
             ):
                 self._capacity_factor = float(factor)
+            self._export_tax_auto_off_done = bool(stored.get("export_tax_auto_off_done"))
             self.tracker.capacity_kwh = self.effective_capacity_kwh
         demand = await self._demand_store.async_load()
         if isinstance(demand, dict) and demand.get("sources") == self._demand_source_list():
@@ -559,6 +562,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         data["max_discharge_power"] = limits[1]
 
         now = dt_util.utcnow()
+        self._maybe_auto_disable_export_tax(now)
         self._read_prices(data, now)
         self._track(data, now, phases, battery_power)
         solar_fill = self._read_solar(data, now)
@@ -2406,8 +2410,46 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         return configured / factor
 
     def _tracker_data(self) -> dict:
-        """Persisted tracker state plus the auto-tracked capacity correction factor."""
-        return {**self.tracker.as_dict(), "capacity_factor": round(self._capacity_factor, 6)}
+        """Persisted tracker state plus the auto-tracked correction/auto-switch flags."""
+        return {
+            **self.tracker.as_dict(),
+            "capacity_factor": round(self._capacity_factor, 6),
+            "export_tax_auto_off_done": self._export_tax_auto_off_done,
+        }
+
+    def _maybe_auto_disable_export_tax(self, now: datetime) -> None:
+        """Turn 'export includes tax' off once at 2027-01-01 local time (2027 rules).
+
+        Runs at most once ever: after the date the flag is persisted, so a later manual
+        change of the switch (e.g. for testing the 2026 rules) is never overridden.
+        """
+        if getattr(self, "_export_tax_auto_off_done", False):
+            return
+        config = getattr(getattr(self, "hass", None), "config", None)
+        tz_name = getattr(config, "time_zone", None)
+        timezone = dt_util.get_time_zone(tz_name) if tz_name else UTC
+        if now.astimezone(timezone) < EXPORT_TAX_AUTO_OFF_DATE.replace(tzinfo=timezone):
+            return
+        self._export_tax_auto_off_done = True
+        store = getattr(self, "_store", None)
+        if store is not None:
+            store.async_delay_save(self._tracker_data, 60)
+        if not self.settings.get(SET_EXPORT_INCLUDES_TAX, False):
+            _LOGGER.info(
+                "2027-01-01 reached: 'exported energy paid including tax' is already off; "
+                "the one-time auto-switch is marked done"
+            )
+            return
+        _LOGGER.info("2027-01-01 reached: turning 'exported energy paid including tax' off")
+        self.set_setting(SET_EXPORT_INCLUDES_TAX, False)
+        persistent_notification.async_create(
+            self.hass,
+            "From 1 January 2027, energy delivered to the grid is no longer paid including "
+            "tax. The switch 'Exported energy paid including tax' has been turned off "
+            "automatically (once). You can still change it manually at any time.",
+            title="Nexus Controller",
+            notification_id=f"{DOMAIN}_export_tax_auto_off_2027",
+        )
 
     @staticmethod
     def _capacity_factor_sample(

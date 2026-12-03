@@ -679,3 +679,24 @@ automatically tracked correction on top of it.
 clamps via `_update_capacity_factor`, skip cases (quarter still running, track mismatch,
 correction off, control off), `effective_capacity_kwh` enabled/disabled/clamped,
 `_tracker_data` persistence, `set_setting` replan trigger, switch toggle.
+
+### 10.12 Export-includes-tax switch flips off automatically once on 2027-01-01 — **IMPLEMENTED**
+
+**Why:** from 1 January 2027, energy delivered to the grid is no longer paid including tax,
+so `export_includes_tax` must go off. The user wants a one-time automatic flip on that date
+without having to remember it, while keeping manual control (e.g. to test the 2026 rules).
+
+**Implemented:** `EXPORT_TAX_AUTO_OFF_DATE = datetime(2027, 1, 1)` (const.py). Every control
+refresh (`_async_compute`) calls `_maybe_auto_disable_export_tax(now)`, which compares `now`
+against local midnight 2027-01-01 in the HA configured time zone. Once the date is reached it
+sets the persisted flag `export_tax_auto_off_done` (stored in the tracker store via
+`_tracker_data()`, loaded in `async_setup`) and — only if the switch is currently on — calls
+`set_setting(SET_EXPORT_INCLUDES_TAX, False)` (which also triggers a replan via
+`_quarter_refresh_pending`) and raises a persistent notification. The flag makes the flip
+one-time: if the switch was already off on 2027-01-01 the flag is still set (no notification),
+and any later manual change of the switch is never overridden.
+
+**Tests:** `tests/test_switch.py` — untouched before 2027, flips once on 2027-01-01 (replan +
+notification + persisted flag), idempotent afterwards (manual re-enable stays), already-off
+marks done without notification, local-midnight semantics with Europe/Amsterdam,
+`_tracker_data` carries the flag.

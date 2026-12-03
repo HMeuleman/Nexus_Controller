@@ -1,5 +1,6 @@
 """Constants for Nexus Controller."""
 
+from datetime import datetime
 from typing import Final
 
 DOMAIN: Final = "nexus_controller"
@@ -155,6 +156,9 @@ MIN_CHARGE_POWER_W: Final = 500.0
 STORAGE_VERSION: Final = 1
 EXPORT_RESERVE_SOC_PCT: Final = 30.0
 MIN_SOC_PCT: Final = 7.0
+# From 2027-01-01 00:00 local time, energy delivered to the grid is no longer paid
+# including tax; the export_includes_tax switch is turned off automatically once.
+EXPORT_TAX_AUTO_OFF_DATE: Final = datetime(2027, 1, 1)
 
 INPUT_SENSOR_ENTITIES: Final = (
     *PHASE_POWER_ENTITIES,
