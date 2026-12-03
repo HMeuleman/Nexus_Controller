@@ -81,5 +81,6 @@ def test_translations_include_all_phase_inputs_and_safety_outputs():
         assert required_keys <= translation["config"]["step"]["user"]["data"].keys()
         assert "max_charge_power" in translation["entity"]["sensor"]
         assert "max_discharge_power" in translation["entity"]["sensor"]
+        assert "planned_profit" in translation["entity"]["sensor"]
         assert "reserved_room_w" in translation["entity"]["number"]
         assert "control_enabled" in translation["entity"]["switch"]

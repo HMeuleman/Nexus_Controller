@@ -35,6 +35,7 @@ MEASUREMENT_KEYS = frozenset(
         "solar_ml_forecast_now",
         "demand_temp_forecast",
         "demand_temp_actual",
+        "planned_profit",
     }
 )
 

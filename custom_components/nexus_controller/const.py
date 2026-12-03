@@ -188,6 +188,7 @@ SENSOR_ENTITIES: Final = (
     "control_mode",
     "control_power",
     "control_status",
+    "planned_profit",
 )
 
 ENTITY_LABELS: Final = {
@@ -215,6 +216,7 @@ ENTITY_LABELS: Final = {
     "control_mode": ("control_mode", None),
     "control_power": ("control_power", "W"),
     "control_status": ("control_status", None),
+    "planned_profit": ("planned_profit", "EUR"),
     "powersave_status": ("powersave_status", None),
     "experimental_quarter_plan": ("experimental_quarter_plan", None),
     "demand_forecast": ("demand_forecast", "kWh"),
@@ -232,6 +234,7 @@ ENTITY_PRECISION: Final = {
     "tax_used": 4,
     "cycles_today": 2,
     "earned_today": 2,
+    "planned_profit": 3,
     "sample_interval": 1,
     "discharge_threshold": 3,
     "solar_surplus_forecast": 1,

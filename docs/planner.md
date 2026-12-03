@@ -183,6 +183,8 @@ configurable (`battery_capacity_kwh`, first field of the config/options flow, de
 
 - `sensor.kelder_nexus_controller_experimenteel_kwartierplan` — state `experimental`/`unavailable`;
   attributes = the full plan dict incl. `slots[]` (per-quarter power/price/source/mode/soc/solar).
+- `sensor.kelder_nexus_controller_verwacht_winst_plan` (EUR, state class `measurement`) — the
+  current plan's `estimated_profit_eur` as a graphable state; `unknown` when no plan is available.
 - `sensor.kelder_nexus_controller_zonne_opbrengstverwachting_nu` / `..._ml_nu` (W) — internal /
   ML prediction for the current quarter (graphable history).
 - `sensor.kelder_nexus_controller_verbruiksverwachting_nu` (W) — demand prediction now.
@@ -850,3 +852,28 @@ and discharge 16:15–17:30 at full power instead.
 
 **Tests:** `tests/test_quarter_planner.py::test_peak_planner_rejects_charges_that_cannot_clear_the_peak_margin`
 (loss-making charge idle, cheap charge still sourced).
+
+### 10.18 Sensor with the expected profit of the current plan — **IMPLEMENTED**
+
+**Why:** the planner already computes `estimated_profit_eur` for the published quarter plan, but
+only as an attribute of `experimenteel_kwartierplan` (not recorded in history by the recorder,
+because large attributes are stripped). A dedicated numeric sensor makes the expected profit
+graphable over time (apexcharts / HA history).
+
+**Behavior:**
+
+1. New diagnostic sensor `planned_profit` (`sensor.kelder_nexus_controller_verwacht_winst_plan`),
+   unit `EUR`, `suggested_display_precision` 3, `state_class: measurement` (added to
+   `MEASUREMENT_KEYS`), wired through `SENSOR_ENTITIES` / `ENTITY_LABELS` / `ENTITY_PRECISION`
+   (const.py) and `SENSORS` (sensor.py); translations in `strings.json` / `en.json` / `nl.json`
+   ("Expected plan profit" / "Verwachte winst plan").
+2. The coordinator publishes `data["planned_profit"] = experimental_quarter_plan["estimated_profit_eur"]`
+   on every refresh (from the latest published plan) and right after each replan; when the plan is
+   unavailable the value is `None` (sensor state `unknown`).
+3. The value is the planner's own profit estimate (sale revenue net of export tax minus purchase
+   cost minus stored value of sold inventory, over the whole forecast horizon, frozen prefix
+   excluded as documented in `limitations`) — not a realized P&L; `earned_today` remains the
+   realized figure.
+
+**Tests:** `tests/test_quarter_planner.py::test_coordinator_publishes_planned_profit_sensor_value`;
+`tests/test_manifest.py` asserts the `planned_profit` translation key in en/nl.

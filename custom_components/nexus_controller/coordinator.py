@@ -1176,6 +1176,10 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
     ) -> None:
         """Schedule diagnostic planning without delaying battery control."""
         data["experimental_quarter_plan"] = self._quarter_status
+        plan = getattr(self, "experimental_quarter_plan", None)
+        data["planned_profit"] = (
+            plan.get("estimated_profit_eur") if isinstance(plan, dict) else None
+        )
         if not getattr(self, "_planner_startup_ready", True):
             return
         if (
@@ -1241,6 +1245,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
     ) -> None:
         """Publish an offline grid-cycle estimate, independent of battery control."""
         data["experimental_quarter_plan"] = "unavailable"
+        data["planned_profit"] = None
         forecast = forecast_quarters_with_current(self.price_forecast, now)
         soc = data.get(CONF_BATTERY_SOC)
         minimum_soc = float(self.settings[SET_MIN_DISCHARGE_SOC])
@@ -1532,6 +1537,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             if not isinstance(track, dict) or track.get("start") != start_ts:
                 self._slot_soc_track = {"start": start_ts, "soc_start": float(soc)}
         data["experimental_quarter_plan"] = "experimental"
+        data["planned_profit"] = self.experimental_quarter_plan.get("estimated_profit_eur")
 
     def _planner_solar_source(self) -> str:
         """Which solar forecast feeds the planner: 'ml', 'internal' or 'none'."""

@@ -102,6 +102,7 @@
       "cycles_today": {"name": "Batterijcycli vandaag"},
       "cycles_total": {"name": "Batterijcycli totaal"},
       "earned_today": {"name": "Batterij verdiend vandaag"},
+      "planned_profit": {"name": "Verwachte winst plan"},
       "sample_interval": {"name": "Gedetecteerd meetinterval net"},
       "discharge_threshold": {"name": "Prijs vanaf waar de batterij het huisverbruik dekt"},
       "solar_surplus_forecast": {"name": "Verwacht zonneoverschot"},

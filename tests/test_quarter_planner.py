@@ -4048,3 +4048,45 @@ def test_peak_planner_rejects_charges_that_cannot_clear_the_peak_margin():
     cheap = plan_quarters([0.30, 1.256, 1.256], **settings)
     assert cheap.power_w[0] == pytest.approx(-10_000.0)
     assert sum(1 for p in cheap.power_w if p > 0) >= 1
+
+
+def test_coordinator_publishes_planned_profit_sensor_value():
+    """§10.18: data['planned_profit'] carries the current plan's estimated_profit_eur."""
+    now = datetime(2026, 11, 9, 12, 5, tzinfo=UTC)
+    start = now.replace(minute=15)
+    second = start + timedelta(minutes=15)
+
+    async def executor(function):
+        return function()
+
+    coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
+        price_forecast=[(start, 0.20), (second, 0.70)],
+        price_forecast_taxes={},
+        settings={
+            SET_MIN_DISCHARGE_SOC: 10,
+            SET_MIN_EARNINGS: 0.15,
+            SET_EXPORT_INCLUDES_TAX: True,
+            SET_TAX: 0.11,
+        },
+        tracker=SimpleNamespace(state=SimpleNamespace(stored_value=0.30)),
+        demand_details={"slots": []},
+        hass=SimpleNamespace(async_add_executor_job=executor),
+        _experimental_solar_quarters=lambda moment, source="ml": {},
+        _planner_solar_source=lambda: "ml",
+    )
+    data = {CONF_BATTERY_SOC: 50.0, "tax_used": 0.11}
+    asyncio.run(
+        NexusCoordinator._async_experimental_quarter_plan(coordinator, data, now, (10000, 10000))
+    )
+    plan = coordinator.experimental_quarter_plan
+    assert isinstance(plan.get("estimated_profit_eur"), float)
+    assert data["planned_profit"] == plan["estimated_profit_eur"]
+    # Unavailable plan -> sensor value cleared.
+    coordinator.price_forecast = []
+    asyncio.run(
+        NexusCoordinator._async_experimental_quarter_plan(coordinator, data, now, (10000, 10000))
+    )
+    assert data["planned_profit"] is None

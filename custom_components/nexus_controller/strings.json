@@ -96,6 +96,7 @@
       "cycles_today": {"name": "Battery cycles today"},
       "cycles_total": {"name": "Battery cycles total"},
       "earned_today": {"name": "Battery earned today"},
+      "planned_profit": {"name": "Expected plan profit"},
       "sample_interval": {"name": "Detected grid sample interval"},
       "discharge_threshold": {"name": "Price from which the battery covers house load"},
       "solar_surplus_forecast": {"name": "Expected solar surplus"},
