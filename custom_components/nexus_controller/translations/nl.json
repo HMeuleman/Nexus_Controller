@@ -138,6 +138,7 @@
       "min_control_power_w": {"name": "Minimaal te regelen vermogen (beide richtingen)"},
       "nom_charge_min_surplus_w": {"name": "Minimaal voorspeld zonne-overschot voor NOM-laden (W)"},
       "nom_discharge_min_demand_w": {"name": "Minimaal voorspeld huisverbruik voor NOM-ontladen (W)"},
+      "plan_freeze_quarters": {"name": "Bevries geplande niet-NOM kwartieren (kwartieren; 0 = alleen lopende)"},
       "discharge_offset_w": {"name": "Regel-offset (export bij ontladen, import bij laden)"},
       "direction_delay_s": {"name": "Rusttijd voor van richting wisselen"},
       "solar_block_discharge_w": {"name": "Zonneproductie waarboven ontladen wordt geblokkeerd"},

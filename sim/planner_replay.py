@@ -94,6 +94,10 @@ def main() -> int:
     parser.add_argument("--interval", type=int, default=900, help="replan interval in seconds")
     parser.add_argument("--freeze", type=float, nargs="*", default=[0.0, 2.0, 3.0],
                         help="commit horizons in hours to compare (0 = current behavior)")
+    parser.add_argument("--freeze-exempt", choices=["solar", "nom"], default="solar",
+                        help="which committed slots stay replannable: only solar/NOM-charge "
+                             "('solar', previous behavior) or all NOM blocks incl. NOM "
+                             "discharge ('nom')")
     args = parser.parse_args()
 
     trace_dir = Path(args.trace)
@@ -204,8 +208,28 @@ def main() -> int:
             )
         except ValueError:
             return None
+
+        def nom_discharge(i: int) -> bool:
+            # Same annotation as the coordinator: a discharge slot is NOM when the
+            # predicted demand (minus solar) covers the planned power.
+            h = house[i] if house is not None else None
+            if h is None:
+                return False
+            s_kwh = solar[i] if solar is not None else None
+            s_w = s_kwh * 1000 / durations[i] if s_kwh is not None else 0.0
+            demand_slot = max(0.0, h - s_w)
+            return (
+                0 < result.power_w[i] <= demand_slot
+                and demand_slot > max(min_control, 0.0)
+            )
+
         return {
-            fq[i][0]: (result.power_w[i], result.charge_source[i], result.soc_pct[i])
+            fq[i][0]: (
+                result.power_w[i],
+                result.charge_source[i],
+                result.soc_pct[i],
+                nom_discharge(i),
+            )
             for i in range(len(fq))
         }
 
@@ -226,16 +250,23 @@ def main() -> int:
             initial_plan = plan
 
     # Freeze emulation: at each tick, quarters within the horizon keep the value first
-    # committed for them, except solar (NOM) charge slots which may be re-frozen.
+    # committed for them, except exempted slots which may be re-frozen. "solar" exempts
+    # only NOM-charge slots; "nom" exempts all NOM blocks (NOM charge + NOM discharge),
+    # because their solar/demand predictions vary between replans.
+    def exempt(slot: tuple) -> bool:
+        if slot[1] == "solar":
+            return True
+        return args.freeze_exempt == "nom" and slot[3]
+
     freeze_plans: dict[float, list[tuple[datetime, dict]]] = {}
     for horizon_h in args.freeze:
-        committed: dict[datetime, tuple[float, str, float]] = {}
+        committed: dict[datetime, tuple] = {}
         per_tick: list[tuple[datetime, dict]] = []
         for t, plan in tick_plans:
-            effective: dict[datetime, tuple[float, str, float]] = {}
+            effective: dict[datetime, tuple] = {}
             for q, slot in plan.items():
                 if q < t + timedelta(hours=horizon_h) and horizon_h > 0:
-                    if q in committed and committed[q][1] != "solar":
+                    if q in committed and not exempt(committed[q]):
                         effective[q] = committed[q]
                         continue
                     committed[q] = slot

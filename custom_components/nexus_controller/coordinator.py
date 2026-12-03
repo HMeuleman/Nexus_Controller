@@ -95,6 +95,7 @@ from .const import (
     SET_PID_KP,
     SET_PID_START_ERROR,
     SET_PID_STOP_ERROR,
+    SET_PLAN_FREEZE_QUARTERS,
     SET_PLANNER_OVERRIDE,
     SET_POWERSAVE_COOLDOWN,
     SET_POWERSAVE_DURATION,
@@ -421,6 +422,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             SET_NOM_CHARGE_MIN_SURPLUS_W,
             SET_NOM_DISCHARGE_MIN_DEMAND_W,
             SET_CAPACITY_CORRECTION,
+            SET_PLAN_FREEZE_QUARTERS,
         ) and self.settings.get(key) != value:
             self._quarter_refresh_pending = True
         self.settings[key] = value
@@ -1276,7 +1278,6 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         # The planner works per slot on this demand forecast; a None entry means the
         # prediction is unknown for that slot and the NOM gates stay off there.
         planner_house_w = house_forecast_w
-        house_now_w = house_forecast_w[0] if house_forecast_w else None
         min_control_w = float(self.settings.get(SET_MIN_CONTROL_POWER, 0.0))
         nom_charge_min = max(
             float(self.settings.get(SET_NOM_CHARGE_MIN_SURPLUS_W, 0.0)), min_control_w
@@ -1297,71 +1298,109 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         export_reserve = _export_reserve_soc(
             minimum_soc, bool(self.settings[SET_EXPORT_INCLUDES_TAX])
         )
-        active = None
+        # Freeze window: the next SET_PLAN_FREEZE_QUARTERS quarters keep the non-NOM
+        # actions of the previous plan instead of being replanned from scratch (before,
+        # only the running quarter was committed). NOM blocks (nom charge/discharge)
+        # end the frozen prefix: their solar/demand predictions vary between replans.
+        freeze_quarters = int(self.settings.get(SET_PLAN_FREEZE_QUARTERS, 1) or 0)
+        # 0 means "only the running quarter is committed" (the old behavior).
+        freeze_quarters = min(max(freeze_quarters, 1), 48)
+        previous_plan = getattr(self, "experimental_quarter_plan", {})
+        previous_earnings = previous_plan.get("minimum_earnings_eur_kwh")
+        if (
+            freeze_quarters > 1
+            and previous_earnings is not None
+            and float(previous_earnings) != min_earnings
+        ):
+            # Frozen blocks were planned under the old minimum earnings: keep only
+            # the running quarter, as before.
+            freeze_quarters = 1
+        candidates = list(previous_plan.get("slots", []))
+        commitment = getattr(self, "_quarter_commitment", None)
+        if commitment is not None:
+            candidates.append(commitment)
+        by_start: dict[float, dict] = {}
+        for slot in candidates:
+            try:
+                start = datetime.fromisoformat(slot["forecast_start"])
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+            by_start.setdefault(start.timestamp(), slot)
+        frozen: list[dict] = []
         if forecast[0][0] <= now:
-            previous = getattr(self, "experimental_quarter_plan", {})
-            candidates = list(previous.get("slots", []))
-            commitment = getattr(self, "_quarter_commitment", None)
-            if commitment is not None:
-                candidates.append(commitment)
-            for slot in candidates:
-                try:
-                    start = datetime.fromisoformat(slot["forecast_start"])
-                    if start.timestamp() == forecast[0][0].timestamp():
-                        active = slot.copy()
-                        self._quarter_commitment = active.copy()
-                        break
-                except (KeyError, TypeError, ValueError, AttributeError):
-                    continue
-            if active is not None:
+            for index in range(min(freeze_quarters, len(forecast))):
+                slot = by_start.get(forecast[index][0].timestamp())
+                if slot is None:
+                    break
                 if (
-                    active.get("price_eur_kwh") != forecast[0][1]
-                    or active.get("export_tax_eur_kwh") != forecast_taxes[0]
+                    slot.get("price_eur_kwh") != forecast[index][1]
+                    or slot.get("export_tax_eur_kwh") != forecast_taxes[index]
                 ):
-                    # The quotes changed since the commitment (price or tax mode, e.g.
-                    # the export-tax switch): drop the stale commitment and replan
-                    # against the current forecast instead of staying unavailable.
+                    # The quotes changed since the slot was planned (price or tax
+                    # mode, e.g. the export-tax switch): drop this and all later
+                    # frozen slots and replan from here instead of staying stale.
                     # _planner_action re-validates the quotes at execution time.
-                    active = None
-                    self._quarter_commitment = None
-        initial_soc = soc
-        planning_forecast = forecast
-        planning_taxes = forecast_taxes
-        planning_solar = solar_input
-        if active is not None:
-            power = float(active["power_w"])
-            duration = forecast[0][2]
+                    break
+                if (
+                    index > 0
+                    and (
+                        slot.get("charge_source") == "solar"
+                        or slot.get("discharge_mode") == "nom"
+                    )
+                ):
+                    # NOM blocks beyond the running quarter stay replannable.
+                    break
+                frozen.append(slot.copy())
+        active = frozen[0] if frozen else None
+        self._quarter_commitment = active.copy() if active is not None else None
+        initial_soc = float(soc)
+        frozen_slots: list[dict] = []
+        for index, slot in enumerate(frozen):
+            power = float(slot["power_w"])
+            duration = forecast[index][2]
             if power > 0:
                 if limits[1] is None or not math.isfinite(limits[1]) or limits[1] < 0:
                     return
-                power = min(power, limits[1])
-                if active.get("discharge_mode") == "nom":
-                    solar_power = (solar_values[0] or 0.0) * 1000 / duration
-                    power = min(power, max(0.0, (house_now_w or 0.0) - solar_power))
+                capped = min(power, limits[1])
+                if slot.get("discharge_mode") == "nom":
+                    solar_power = (solar_values[index] or 0.0) * 1000 / duration
+                    capped = min(capped, max(0.0, (house_forecast_w[index] or 0.0) - solar_power))
                 reserve = (
-                    export_reserve if active.get("discharge_mode") == "export" else minimum_soc
+                    export_reserve if slot.get("discharge_mode") == "export" else minimum_soc
                 )
-                if soc > reserve:
+                if initial_soc > reserve:
                     initial_soc = max(
                         reserve,
-                        soc - power * duration / 1000 / ONE_WAY_EFFICIENCY
+                        initial_soc - capped * duration / 1000 / ONE_WAY_EFFICIENCY
                         / self.effective_capacity_kwh * 100,
                     )
             elif power < 0:
                 if limits[0] is None or not math.isfinite(limits[0]) or limits[0] < 0:
                     return
-                power = min(-power, limits[0])
-                if active.get("charge_source") == "solar":
-                    solar_power = (solar_values[0] or 0.0) * 1000 / duration
-                    power = min(power, max(0.0, solar_power - (house_now_w or 0.0)))
+                capped = min(-power, limits[0])
+                if slot.get("charge_source") == "solar":
+                    solar_power = (solar_values[index] or 0.0) * 1000 / duration
+                    capped = min(capped, max(0.0, solar_power - (house_forecast_w[index] or 0.0)))
                 initial_soc = min(
                     100.0,
-                    soc + power * duration / 1000 * ONE_WAY_EFFICIENCY
+                    initial_soc + capped * duration / 1000 * ONE_WAY_EFFICIENCY
                     / self.effective_capacity_kwh * 100,
                 )
-            planning_forecast = forecast[1:]
-            planning_taxes = forecast_taxes[1:]
-            planning_solar = solar_input[1:] if solar_input is not None else None
+            frozen_slots.append({
+                "start": max(forecast[index][0], now).isoformat(),
+                "forecast_start": forecast[index][0].isoformat(),
+                "duration_hours": duration,
+                "price_eur_kwh": forecast[index][1],
+                "export_tax_eur_kwh": forecast_taxes[index],
+                "power_w": round(power, 1),
+                "charge_source": str(slot.get("charge_source") or "none"),
+                "soc_pct": round(initial_soc, 2),
+                "discharge_mode": slot.get("discharge_mode"),
+            })
+        frozen_ids = {id(slot) for slot in frozen_slots}
+        planning_forecast = forecast[len(frozen):]
+        planning_taxes = forecast_taxes[len(frozen):]
+        planning_solar = solar_input[len(frozen):] if solar_input is not None else None
         try:
             result = await self.hass.async_add_executor_job(
                 lambda: plan_quarters(
@@ -1379,8 +1418,8 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                     durations_hours=[duration for _, _, duration in planning_forecast],
                     export_reserve_soc_pct=export_reserve,
                     house_forecast_w=(
-                        planner_house_w[1:]
-                        if active is not None and planner_house_w is not None
+                        planner_house_w[len(frozen):]
+                        if planner_house_w is not None
                         else planner_house_w
                     ),
                     nom_charge_min_surplus_w=nom_charge_min,
@@ -1404,6 +1443,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             "nom_charge_min_surplus_w": round(nom_charge_min, 1),
             "nom_discharge_min_demand_w": round(nom_discharge_min, 1),
             "planner_strategy": result.strategy,
+            "plan_freeze_quarters": freeze_quarters,
             "battery_capacity_kwh": round(self.battery_capacity_kwh, 4),
             "capacity_correction_factor": (
                 round(getattr(self, "_capacity_factor", 1.0), 4)
@@ -1416,36 +1456,29 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                 "inventory levels; per-slot predicted house demand with NOM gated off where "
                 "the prediction is missing; solar omitted unless forecast is complete; "
                 "missing forecast tax uses fallback; estimated profit excludes any retained "
-                "current slot; future phase limits may reduce actual power"
+                "frozen slots; non-NOM slots within the freeze window are kept from the "
+                "previous plan; future phase limits may reduce actual power"
             ),
             "slots": [
-                {
-                    "start": max(start, now).isoformat(),
-                    "forecast_start": start.isoformat(),
-                    "duration_hours": duration,
-                    "price_eur_kwh": price,
-                    "export_tax_eur_kwh": slot_tax,
-                    "power_w": round(power, 1),
-                    "charge_source": charge_source,
-                    "soc_pct": round(predicted_soc, 2),
-                }
-                for (start, price, duration), slot_tax, power, charge_source, predicted_soc in zip(
-                    planning_forecast,
-                    planning_taxes,
-                    result.power_w,
-                    result.charge_source,
-                    result.soc_pct,
-                    strict=True,
-                )
+                *frozen_slots,
+                *[
+                    {
+                        "start": max(start, now).isoformat(),
+                        "forecast_start": start.isoformat(),
+                        "duration_hours": duration,
+                        "price_eur_kwh": price,
+                        "export_tax_eur_kwh": slot_tax,
+                        "power_w": round(power, 1),
+                        "charge_source": source,
+                        "soc_pct": round(predicted_soc, 2),
+                    }
+                    for (start, price, duration), slot_tax, power, source, predicted_soc in zip(
+                        planning_forecast, planning_taxes, result.power_w,
+                        result.charge_source, result.soc_pct, strict=True,
+                    )
+                ],
             ],
         }
-        if active is not None:
-            active.update(
-                start=now.isoformat(),
-                duration_hours=forecast[0][2],
-                soc_pct=round(initial_soc, 2),
-            )
-            self.experimental_quarter_plan["slots"].insert(0, active)
         for slot, solar, house_w_slot in zip(
             self.experimental_quarter_plan["slots"], solar_values, house_forecast_w, strict=True
         ):
@@ -1459,7 +1492,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             )
             # A missing demand prediction for the slot blocks NOM discharge (demand_slot 0).
             demand_slot = max(0.0, (house_w_slot or 0.0) - (solar_w_slot or 0.0))
-            if slot is not active:
+            if id(slot) not in frozen_ids:
                 slot["discharge_mode"] = (
                     "nom"
                     if 0 < slot["power_w"] <= demand_slot and demand_slot > nom_discharge_min

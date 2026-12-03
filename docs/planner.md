@@ -741,3 +741,43 @@ available to re-test this on future windows.
 `planner_strategy` in the plan metadata is now `"dp"` or `"peak"` (was `"greedy"`);
 `MAX_GREEDY_PEAKS` → `MAX_PEAK_SEEDS`, `greedy_plan` → `peak_plan`, and the docs/README wording
 ("peak-first search"). Tests updated (`test_peak_*`).
+
+### 10.15 Freeze the next N non-NOM quarters on replan — **IMPLEMENTED**
+
+**Why:** replans every 5 min used to commit only the *running* quarter
+(`_quarter_commitment`); every future slot was re-optimized from scratch. Observed failure
+(2026-12-03 16:00 UTC): the peak planner won a late replan and inserted a grid charge of
+−9062 W at 16:00 (price 1.1646) to top up before the evening peak — its per-peak *blended*
+margin passed because the cheap stored inventory dominates `gain/sold`, while the marginal
+round trip (1.2556 − 1.1646/0.97² ≈ 0.02) is below `min_earnings`. The DP rejects that cycle;
+peak accepted it, and the 7.7 kW charge executed for the full quarter (raised the stored value
+0.7534 → 0.7963). Offline replay over the last 20 h (`sim/planner_replay.py
+--freeze-exempt nom`): planned P&L at actual prices was 11.98 € for the live (unfrozen) final
+plan vs 16.85 € for the initial plan, 19.34 € with a 2 h freeze and 24.25 € with 3 h; the 16:00
+slot goes from −9062 W to 0 W under either freeze.
+
+**Behavior:**
+
+1. New number setting `SET_PLAN_FREEZE_QUARTERS` (`plan_freeze_quarters`, 0–48, default **8**
+   = 2 h; 0 = only the running quarter, the old behavior). Changing it triggers a replan
+   (`set_setting`).
+2. In `_async_experimental_quarter_plan`, the previous plan's slots (plus `_quarter_commitment`)
+   are matched to the next `N` price quarters by `forecast_start`. The frozen prefix keeps the
+   first quarters up to the first slot that is missing, has a changed price/tax quote
+   (§10.9 semantics: replan from there), or is a NOM block beyond the running quarter
+   (`charge_source == "solar"` or `discharge_mode == "nom"` — their solar/demand predictions
+   vary between replans). The running quarter itself is always committed as before, even if
+   NOM. If the previous plan's `minimum_earnings_eur_kwh` differs from the current setting,
+   the freeze is reduced to the running quarter.
+3. Frozen slots are published unchanged (power/source/mode kept; quotes refreshed to the
+   current forecast, SOC projected through them with the live limits and NOM caps as before);
+   `plan_quarters` only plans the quarters beyond the frozen prefix, starting from the
+   projected SOC. Plan metadata gains `plan_freeze_quarters`; the `limitations` text mentions
+   the freeze.
+4. `_planner_action` / `current_plan_dispatch` / `_async_control`: no changes — frozen slots
+   are ordinary plan slots, validated per sample as usual.
+
+**Tests:** `tests/test_quarter_planner.py::test_freeze_*` — prefix kept, stops at NOM slot,
+dropped on quote mismatch, 0/missing = running quarter only, reduced on min-earnings change.
+Replay: `sim/planner_replay.py --freeze-exempt nom` (exempts all NOM blocks, not only NOM
+charge, from the freeze emulation).

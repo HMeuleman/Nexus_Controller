@@ -31,6 +31,7 @@ from custom_components.nexus_controller.const import (
     SET_MIN_EARNINGS,
     SET_NOM_CHARGE_MIN_SURPLUS_W,
     SET_NOM_DISCHARGE_MIN_DEMAND_W,
+    SET_PLAN_FREEZE_QUARTERS,
     SET_PLANNER_OVERRIDE,
     SET_RESERVED_ROOM,
     SET_TAX,
@@ -3713,3 +3714,174 @@ def test_export_tax_switch_replans_instead_of_staying_unavailable():
     assert coordinator.experimental_quarter_plan["slots"][0]["export_tax_eur_kwh"] == pytest.approx(
         0.11
     )
+
+
+def _freeze_coordinator(start, forecast, previous_slots, freeze, min_earnings=0.15,
+                        prev_earnings=0.15, with_key=True):
+    async def executor(function):
+        return function()
+
+    settings = {
+        SET_MIN_DISCHARGE_SOC: 10,
+        SET_MIN_EARNINGS: min_earnings,
+        SET_EXPORT_INCLUDES_TAX: True,
+        SET_TAX: 0.11,
+    }
+    if with_key:
+        settings[SET_PLAN_FREEZE_QUARTERS] = freeze
+    return SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
+        price_forecast=list(forecast),
+        price_forecast_taxes={s: 0.0 for s, _ in forecast},
+        settings=settings,
+        tracker=SimpleNamespace(state=SimpleNamespace(stored_value=0.30)),
+        demand_details={
+            "slots": [{"start": s.isoformat(), "total_w": 1500.0} for s, _ in forecast]
+        },
+        hass=SimpleNamespace(async_add_executor_job=executor),
+        _experimental_solar_quarters=lambda moment, source="ml": {},
+        _planner_solar_source=lambda: "ml",
+        experimental_quarter_plan={
+            "minimum_earnings_eur_kwh": prev_earnings,
+            "slots": previous_slots,
+        },
+        _quarter_commitment=None,
+    )
+
+
+def _freeze_fixture(freeze, **kwargs):
+    start = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
+    now = start + timedelta(minutes=5)
+    forecast = [
+        (start, 0.80),
+        (start + timedelta(minutes=15), 0.20),
+        (start + timedelta(minutes=30), 0.90),
+        (start + timedelta(minutes=45), 0.85),
+        (start + timedelta(minutes=60), 0.25),
+    ]
+    previous = [
+        {
+            "forecast_start": s.isoformat(),
+            "price_eur_kwh": p,
+            "export_tax_eur_kwh": 0.0,
+            "power_w": power,
+            "charge_source": "none",
+            "discharge_mode": "export",
+        }
+        for (s, p), power in zip(
+            forecast, (8000.0, 7000.0, 6000.0, 5000.0, 4321.0), strict=True
+        )
+    ]
+    coordinator = _freeze_coordinator(start, forecast, previous, freeze, **kwargs)
+    data = {CONF_BATTERY_SOC: 50.0, "tax_used": 0.0}
+    asyncio.run(
+        NexusCoordinator._async_experimental_quarter_plan(coordinator, data, now, (10000, 10000))
+    )
+    return coordinator, data, forecast
+
+
+def test_freeze_window_keeps_non_nom_slots_of_previous_plan():
+    """§10.15: the next N quarters keep the previous non-NOM actions, not replanned."""
+    coordinator, data, _ = _freeze_fixture(freeze=4)
+    assert data["experimental_quarter_plan"] == "experimental"
+    plan = coordinator.experimental_quarter_plan
+    assert plan["plan_freeze_quarters"] == 4
+    slots = plan["slots"]
+    assert len(slots) == 5
+    # First four quarters are frozen from the previous plan (quotes still match).
+    assert [s["power_w"] for s in slots[:4]] == [8000.0, 7000.0, 6000.0, 5000.0]
+    assert all(s["discharge_mode"] == "export" for s in slots[:4])
+    # The quarter beyond the freeze window is replanned (no longer the old 4321).
+    assert slots[4]["power_w"] != 4321.0
+    # The running quarter stays committed.
+    assert coordinator._quarter_commitment is not None
+    assert coordinator._quarter_commitment["power_w"] == 8000.0
+
+
+def test_freeze_window_stops_at_nom_slot_beyond_running_quarter():
+    coordinator, data, _ = _freeze_fixture(freeze=4)
+    # Make the second previous slot NOM: the frozen prefix must stop there.
+    start = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
+    now = start + timedelta(minutes=5)
+    forecast = [
+        (start, 0.80),
+        (start + timedelta(minutes=15), 0.20),
+        (start + timedelta(minutes=30), 0.90),
+    ]
+    previous = [
+        {
+            "forecast_start": s.isoformat(),
+            "price_eur_kwh": p,
+            "export_tax_eur_kwh": 0.0,
+            "power_w": power,
+            "charge_source": "none",
+            "discharge_mode": mode,
+        }
+        for (s, p), power, mode in zip(
+            forecast, (8000.0, 7000.0, 6000.0), ("export", "nom", "export"), strict=True
+        )
+    ]
+    coordinator = _freeze_coordinator(start, forecast, previous, 4)
+    data = {CONF_BATTERY_SOC: 50.0, "tax_used": 0.0}
+    asyncio.run(
+        NexusCoordinator._async_experimental_quarter_plan(coordinator, data, now, (10000, 10000))
+    )
+    slots = coordinator.experimental_quarter_plan["slots"]
+    assert slots[0]["power_w"] == 8000.0  # running quarter still committed
+    assert slots[1]["power_w"] != 7000.0  # NOM slot replanned
+
+
+def test_freeze_dropped_on_quote_mismatch():
+    """§10.9 generalized: a changed price quote ends the frozen prefix at that slot."""
+    start = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
+    now = start + timedelta(minutes=5)
+    forecast = [
+        (start, 0.80),
+        (start + timedelta(minutes=15), 0.20),
+        (start + timedelta(minutes=30), 0.90),
+    ]
+    previous = [
+        {
+            "forecast_start": s.isoformat(),
+            "price_eur_kwh": quote,
+            "export_tax_eur_kwh": 0.0,
+            "power_w": power,
+            "charge_source": "none",
+            "discharge_mode": "export",
+        }
+        # Second slot carries a stale quote (0.25 instead of 0.20).
+        for (s, p), power, quote in zip(
+            forecast, (8000.0, 7000.0, 6000.0), (0.80, 0.25, 0.90), strict=True
+        )
+    ]
+    coordinator = _freeze_coordinator(start, forecast, previous, 3)
+    data = {CONF_BATTERY_SOC: 50.0, "tax_used": 0.0}
+    asyncio.run(
+        NexusCoordinator._async_experimental_quarter_plan(coordinator, data, now, (10000, 10000))
+    )
+    assert data["experimental_quarter_plan"] == "experimental"
+    slots = coordinator.experimental_quarter_plan["slots"]
+    assert slots[0]["power_w"] == 8000.0  # quote matches: frozen
+    assert slots[1]["power_w"] != 7000.0  # stale quote: replanned
+    assert slots[1]["price_eur_kwh"] == 0.20
+
+
+def test_freeze_zero_or_missing_means_only_running_quarter():
+    for kwargs in ({"freeze": 0}, {"freeze": 4, "with_key": False}):
+        coordinator, data, _ = _freeze_fixture(**kwargs)
+        plan = coordinator.experimental_quarter_plan
+        assert plan["plan_freeze_quarters"] == 1
+        slots = plan["slots"]
+        assert slots[0]["power_w"] == 8000.0  # running quarter committed
+        assert slots[1]["power_w"] != 7000.0  # everything else replanned
+
+
+def test_freeze_reduced_to_running_quarter_when_min_earnings_changed():
+    coordinator, data, _ = _freeze_fixture(freeze=4, min_earnings=0.12, prev_earnings=0.15)
+    plan = coordinator.experimental_quarter_plan
+    assert plan["plan_freeze_quarters"] == 1
+    slots = plan["slots"]
+    assert slots[0]["power_w"] == 8000.0
+    assert slots[1]["power_w"] != 7000.0

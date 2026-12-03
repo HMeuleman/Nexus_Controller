@@ -76,6 +76,7 @@ SET_PLANNER_OVERRIDE: Final = "planner_override_enabled"
 SET_POWERSAVE_ENABLED: Final = "powersave_enabled"
 SET_SOLAR_ML_PLANNER: Final = "solar_ml_planner_enabled"
 SET_CAPACITY_CORRECTION: Final = "capacity_correction_enabled"
+SET_PLAN_FREEZE_QUARTERS: Final = "plan_freeze_quarters"
 SET_POWERSAVE_COOLDOWN: Final = "powersave_cooldown_min"
 SET_POWERSAVE_LEAD: Final = "powersave_lead_min"
 SET_POWERSAVE_INTERVAL: Final = "powersave_maintenance_interval_h"
@@ -128,6 +129,7 @@ SETTING_DEFAULTS: Final[dict[str, float | bool]] = {
     SET_POWERSAVE_ENABLED: False,
     SET_SOLAR_ML_PLANNER: True,
     SET_CAPACITY_CORRECTION: True,
+    SET_PLAN_FREEZE_QUARTERS: 8,
     SET_POWERSAVE_COOLDOWN: 10.0,
     SET_POWERSAVE_LEAD: 5.0,
     SET_POWERSAVE_INTERVAL: 24.0,
