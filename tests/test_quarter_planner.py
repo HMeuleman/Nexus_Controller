@@ -3356,7 +3356,7 @@ def test_plan_slots_carry_the_action_field():
     assert slots[1]["discharge_mode"] == "nom"
 
 
-def test_greedy_full_cheap_charge_feeds_morning_and_evening_peaks():
+def test_peak_full_cheap_charge_feeds_morning_and_evening_peaks():
     """§10.6: one full charge at the cheapest hours feeds two discharge peaks."""
     prices = [0.02] * 8 + [0.45, 0.45] + [0.20] * 6 + [0.55] * 4 + [0.20] * 4
     result = plan_quarters(
@@ -3371,7 +3371,7 @@ def test_greedy_full_cheap_charge_feeds_morning_and_evening_peaks():
         export_reserve_soc_pct=10.0,
     )
 
-    assert result.strategy == "greedy"
+    assert result.strategy == "peak"
     # Charge (nearly) fully at the cheap night slots 0-4.
     assert all(power < 0 for power in result.power_w[:5])
     assert result.power_w[5:8] == (0.0, 0.0, 0.0)
@@ -3385,7 +3385,7 @@ def test_greedy_full_cheap_charge_feeds_morning_and_evening_peaks():
     assert result.profit_eur == pytest.approx(5.8031, abs=1e-3)
 
 
-def test_greedy_peak_fed_from_multiple_charge_blocks():
+def test_peak_peak_fed_from_multiple_charge_blocks():
     """§10.6: the cheapest block alone cannot fill the peak -> a second block."""
     prices = [0.05, 0.05] + [0.25] * 8 + [0.50] * 2
     result = plan_quarters(
@@ -3400,7 +3400,7 @@ def test_greedy_peak_fed_from_multiple_charge_blocks():
         export_reserve_soc_pct=10.0,
     )
 
-    assert result.strategy == "greedy"
+    assert result.strategy == "peak"
     assert result.power_w[0] == pytest.approx(-10_000.0)
     assert result.power_w[1] == pytest.approx(-10_000.0)
     # The remaining energy comes from a second, pricier charge block.
@@ -3410,7 +3410,7 @@ def test_greedy_peak_fed_from_multiple_charge_blocks():
     assert result.profit_eur == pytest.approx(2.1715, abs=1e-3)
 
 
-def test_greedy_skips_unprofitable_peak():
+def test_peak_skips_unprofitable_peak():
     result = plan_quarters(
         [0.25, 0.30],
         capacity_kwh=10.0,
@@ -3426,7 +3426,7 @@ def test_greedy_skips_unprofitable_peak():
     assert result.profit_eur == 0.0
 
 
-def test_greedy_respects_nom_sale_cap_below_export_reserve():
+def test_peak_respects_nom_sale_cap_below_export_reserve():
     arguments = {
         "capacity_kwh": 10.0,
         "min_soc_pct": 10.0,
@@ -3444,7 +3444,7 @@ def test_greedy_respects_nom_sale_cap_below_export_reserve():
     assert above.power_w[1] == pytest.approx(10_000.0)  # above reserve: full export
 
 
-def test_greedy_sources_from_solar_surplus_first():
+def test_peak_sources_from_solar_surplus_first():
     """§10.6: solar surplus (valued at price − tax) is the cheapest source."""
     result = plan_quarters(
         [0.30, 0.25, 0.60],
@@ -3460,7 +3460,7 @@ def test_greedy_sources_from_solar_surplus_first():
         solar_kwh=[1.0, 0.0, 0.0],
     )
 
-    assert result.strategy == "greedy"
+    assert result.strategy == "peak"
     assert result.charge_source == ("solar", "grid", "none")
     assert result.power_w[0] == pytest.approx(-4_000.0)  # 1.0 kWh surplus
     assert result.power_w[1] == pytest.approx(-6_000.0)  # grid top-up
@@ -3468,7 +3468,7 @@ def test_greedy_sources_from_solar_surplus_first():
     assert result.profit_eur == pytest.approx(0.66, abs=1e-6)
 
 
-def test_dp_strategy_kept_when_greedy_is_not_better():
+def test_dp_strategy_kept_when_peak_is_not_better():
     result = plan_quarters(
         [0.40, 0.60, 0.55, 0.65],
         capacity_kwh=2.5,

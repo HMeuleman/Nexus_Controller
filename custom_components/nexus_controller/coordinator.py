@@ -1412,7 +1412,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             ),
             "effective_capacity_kwh": round(self.effective_capacity_kwh, 4),
             "limitations": (
-                "Best of DP contiguous cycles and peak-first greedy (max 3 peaks); bounded "
+                "Best of DP contiguous cycles and peak-first search (max 3 peaks); bounded "
                 "inventory levels; per-slot predicted house demand with NOM gated off where "
                 "the prediction is missing; solar omitted unless forecast is complete; "
                 "missing forecast tax uses fallback; estimated profit excludes any retained "

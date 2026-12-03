@@ -446,7 +446,7 @@ one) after `discharge_mode` is annotated. So `experimenteel_kwartierplan` attrib
 **Tests:** `tests/test_quarter_planner.py::test_slot_action_maps_the_five_planner_actions` and
 `test_plan_slots_carry_the_action_field`.
 
-### 10.6 Peak-first greedy planner as a second candidate (hybrid: best of both) — **IMPLEMENTED** (commit `c1b094f`)
+### 10.6 Peak-first peak planner as a second candidate (hybrid: best of both) — **IMPLEMENTED** (commit `c1b094f`)
 
 **Why:** the DP in `plan_quarters` only expresses *contiguous cycles* — one charge block
 immediately feeding one discharge block that returns to the same inventory level. It cannot
@@ -464,10 +464,10 @@ several charge moments per peak, then move to the next peak.
 
 **Spec:**
 
-1. New pure greedy planner (nested in `plan_quarters` or separate module), same inputs as the DP:
+1. New pure peak planner (nested in `plan_quarters` or separate module), same inputs as the DP:
    - **Peak seeds**: local maxima of the export sale price `price_i − tax_i` (a seed must beat
      its left neighbour and not lose to its right neighbour), taken in descending price order with
-     pairwise separation ≥ `max(4, count // 10)` slots, up to `MAX_GREEDY_PEAKS = 3` seeds; stop
+     pairwise separation ≥ `max(4, count // 10)` slots, up to `MAX_PEAK_SEEDS = 3` seeds; stop
      early when `sale_price − min(purchase price) < min_profit` (nothing profitable left).
    - **Peak window**: around each seed, expand contiguously while
      `sale_price_j ≥ max(sale_price_seed − min_profit, min_price + min_profit)` and the slot is
@@ -496,20 +496,20 @@ several charge moments per peak, then move to the next peak.
      if it fails, the whole peak (its discharges and its sourced charges) is reverted.
    - **Profit** (for comparison with the DP) uses the same global accounting:
      `Σ sale×sold − Σ purchase×bought − initial_value × max(0, initial_soc − final_soc)`.
-2. **Hybrid**: `plan_quarters` computes the DP as today *and* the greedy candidate, and returns
+2. **Hybrid**: `plan_quarters` computes the DP as today *and* the peak candidate, and returns
    the one with the higher `profit_eur`. `QuarterPlan` gains a `strategy: str = "dp"` field
-   (`"dp"` or `"greedy"`); the coordinator publishes it as `planner_strategy` in the
+   (`"dp"` or `"peak"`); the coordinator publishes it as `planner_strategy` in the
    `experimental_quarter_plan` metadata and adjusts the `limitations` text accordingly.
 3. No changes to `current_plan_dispatch`, `_planner_action`, or the coordinator's slot
-   annotation: the greedy output uses the same `power_w` / `charge_source` / `soc_pct` shape.
-4. Work stays far below `MAX_PLANNER_WORK` (greedy is O(peaks × count²)).
+   annotation: the peak output uses the same `power_w` / `charge_source` / `soc_pct` shape.
+4. Work stays far below `MAX_PLANNER_WORK` (peak is O(peaks × count²)).
 
 **Tests to add:** synthetic night-trough + two-peak scenario where one full cheap charge feeds
-both peaks (greedy beats DP, `strategy == "greedy"`, SOC within bounds, profit matches a
+both peaks (peak beats DP, `strategy == "peak"`, SOC within bounds, profit matches a
 hand-computed value); one peak fed from two charge blocks because the cheapest block is too
 short; margin filter rejects an unprofitable peak; NOM sale cap below the export reserve is
 respected; a case where the DP still wins (`strategy == "dp"`); reproduction of the live plan
-data showing the greedy profit ≥ DP profit.
+data showing the peak profit ≥ DP profit.
 
 ### 10.7 Terminal slot of a goal-reaching block runs at max power (full charge/discharge) — **IMPLEMENTED** (commit `0fea3c3`)
 
@@ -523,7 +523,7 @@ max gives the best guarantee of reaching the goal.
 
 **Spec:**
 
-1. In `plan_quarters`, after the DP/greedy winner is chosen and before the SOC series is computed,
+1. In `plan_quarters`, after the DP/peak winner is chosen and before the SOC series is computed,
    scan the power blocks (maximal contiguous runs of same-sign non-zero power):
    - **Grid charge block** (`charge_source == "grid"`) whose block-end SOC is ≥ 100 − 1e-6:
      raise the **last** slot's power to `-max_power_w`. Solar (NOM) charge blocks are untouched
@@ -551,13 +551,13 @@ are unchanged; the randomized SOC/energy property test applies the same clamp.
 
 **Finding (verified in code):** the NOM gates already use the per-slot demand forecast
 (`house_forecast_w` from `demand_details["slots"][i]["total_w"]`): the solar-surplus charge gate,
-the below-reserve `sale_limit`, the greedy `sale_cap_at`, and the slot annotation. But the constant
+the below-reserve `sale_limit`, the peak `sale_cap_at`, and the slot annotation. But the constant
 daytime average `tracker.state.avg_daytime_load_w` (sensor **Gemiddeld verbruik overdag**) is still
 used for:
 
 1. DP profit accounting: `sale_price()` / `purchase_price()` in `quarter_planner.py` compute the
    export share from `house_load_w`, not from the per-slot `house_w[i]`.
-2. Greedy profit accounting: `slot_sale_price()` uses `house_load_w`.
+2. Peak profit accounting: `slot_sale_price()` uses `house_load_w`.
 3. The active (in-progress) quarter's NOM caps in `_async_experimental_quarter_plan`
    (`coordinator.py:1306/1322`) use `house_load`, not the current slot's predicted demand.
 4. Fallback value for slots whose prediction is missing, and for the whole plan when the demand
@@ -569,7 +569,7 @@ used for:
 **Spec:**
 
 1. `plan_quarters`: use per-slot `house_w[index]` everywhere — `sale_price` (block-aggregated
-   export share when `solar_kwh is None`, per-slot otherwise), `purchase_price`, greedy
+   export share when `solar_kwh is None`, per-slot otherwise), `purchase_price`, peak
    `slot_sale_price`. `house_load_w` stays only as the fallback *value* for slots with unknown
    prediction (`house_known=False`, gates already off); default 0.0 → export share 1 (conservative).
 2. Coordinator `_async_experimental_quarter_plan`: always pass `house_forecast_w` (aligned list,
@@ -595,7 +595,7 @@ used for:
    "unavailable" until removed from the card.
 5. `current_plan_dispatch` / `_async_control`: unchanged (live caps only).
 
-**Tests:** `sale_price` / `purchase_price` / greedy profit change when `house_forecast_w` varies
+**Tests:** `sale_price` / `purchase_price` / peak profit change when `house_forecast_w` varies
 with `house_load_w` fixed (per-slot used; the constant only fills unknown slots); unknown slots →
 export share 1 (fallback 0) and gates off; coordinator always passes the demand list and uses
 `house_forecast_w[0]` for the active-slot caps; metadata has no `house_load_w`; `house_energy_kwh`
@@ -700,3 +700,44 @@ and any later manual change of the switch is never overridden.
 notification + persisted flag), idempotent afterwards (manual re-enable stays), already-off
 marks done without notification, local-midnight semantics with Europe/Amsterdam,
 `_tracker_data` carries the flag.
+
+### 10.13 Replay investigation: does freezing the next N hours improve plan-vs-actual? — **INVESTIGATED, NOT IMPLEMENTED**
+
+**Question (user):** plans are recalculated every 5 min and change shortly before a quarter
+executes; the first plan (e.g. from SOC 10 %) seemed better than the final result. Would locking
+the next 2–3 h of the plan (except NOM charge, whose solar prediction varies) improve what is
+actually delivered?
+
+**Method:** new offline tool `sim/planner_replay.py` replays an exported history window
+(`sensor.solis_battery_power_net`, `sensor.nexus_controller_elektriciteitsprijs`,
+`..._batterijlaadniveau_soc` + the Zonneplan quarter-hour forecast + current settings/solar/
+demand snapshots): it re-runs `plan_quarters` every 5 (or 15) min with the actual SOC at each
+tick, exactly like the coordinator, and compares per quarter the initial plan, the plan in
+effect at quarter start, freeze-H variants (H ∈ {0.5, 1, 2, 3} h, solar-charge slots exempt) and
+the actual integrated battery power. Run over the last 20 h (2026-12-03, 81 quarters, 183
+replans).
+
+**Findings:**
+
+- Plan churn is real (50/81 quarters changed planned power between replans), but the *initial*
+  and *final* block energies are nearly identical — the plan is stable in block terms; what
+  changes is the intra-block power split as fresh SOC arrives.
+- Late replans are mostly **beneficial**: near 100 % SOC the plan reduced charge power
+  (−10000 → −5314 → −1648 → 0 W over the last hour) and matched the actual BMS taper
+  (−5311/−7554/−3646/−835/−630 W) well; freezing locked in the pre-taper −9680/−10000 W.
+- Mean |planned − actual| W over active quarters: no freeze **2986**, freeze 0.5 h 3168,
+  1 h 3708, 2 h 4254, 3 h 4190 — every freeze horizon made it worse in this window.
+- The observed "planned 10 kW, delivered less" quarters (e.g. 06:45: planned 10000 W, actual
+  8510 W) are live execution caps (phase/DLB/BMS limits applied in `current_plan_dispatch`),
+  not plan instability — freezing the plan cannot fix those; the §10.11 capacity correction
+  covers the resulting energy shortfall.
+
+**Decision:** do not freeze the next 2–3 h; the existing active-quarter commitment
+(`_quarter_commitment`) is the right scope. `sim/planner_replay.py --freeze ...` remains
+available to re-test this on future windows.
+
+### 10.14 Rename "greedy" strategy label to "peak" — **IMPLEMENTED**
+
+`planner_strategy` in the plan metadata is now `"dp"` or `"peak"` (was `"greedy"`);
+`MAX_GREEDY_PEAKS` → `MAX_PEAK_SEEDS`, `greedy_plan` → `peak_plan`, and the docs/README wording
+("peak-first search"). Tests updated (`test_peak_*`).

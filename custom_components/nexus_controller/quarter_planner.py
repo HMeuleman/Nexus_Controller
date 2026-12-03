@@ -12,7 +12,7 @@ from .const import MAX_BATTERY_POWER_W
 from .dispatch import DispatchPlan
 
 MAX_PLANNER_WORK = 20_000_000
-MAX_GREEDY_PEAKS = 3
+MAX_PEAK_SEEDS = 3
 
 
 def slot_action(power_w: float, charge_source: str, discharge_mode: str) -> str:
@@ -686,10 +686,10 @@ def plan_quarters(
                                 discharge_w,
                             )
 
-    def greedy_plan() -> tuple[list[float], list[str], float] | None:
-        """Peak-first greedy candidate (docs/planner.md §10.6).
+    def peak_plan() -> tuple[list[float], list[str], float] | None:
+        """Peak-first candidate (docs/planner.md §10.6).
 
-        Up to MAX_GREEDY_PEAKS local price maxima are treated as discharge peaks;
+        Up to MAX_PEAK_SEEDS local price maxima are treated as discharge peaks;
         each peak is sourced from the cheapest earlier charge slots, so one
         charge block may feed several peaks and one peak may use several charge
         blocks. The peak loop runs in chronological and in price order; the
@@ -712,7 +712,7 @@ def plan_quarters(
                 continue
             if all(abs(index - seed) >= separation for seed in seeds):
                 seeds.append(index)
-            if len(seeds) >= MAX_GREEDY_PEAKS:
+            if len(seeds) >= MAX_PEAK_SEEDS:
                 break
         if not seeds:
             return None
@@ -758,11 +758,11 @@ def plan_quarters(
         def attempt(seed_order: list[int]) -> tuple[list[float], list[str], float]:
             """Run the peak loop in the given seed order."""
 
-            greedy_powers = [0.0] * count
-            greedy_sources = ["none"] * count
+            peak_powers = [0.0] * count
+            peak_sources = ["none"] * count
             used: set[int] = set()
             for seed in seed_order:
-                if seed in used or greedy_powers[seed] != 0:
+                if seed in used or peak_powers[seed] != 0:
                     continue
                 low = high = seed
                 window_floor = max(
@@ -771,20 +771,20 @@ def plan_quarters(
                 )
                 while (
                     low - 1 >= 0
-                    and greedy_powers[low - 1] == 0
+                    and peak_powers[low - 1] == 0
                     and low - 1 not in used
                     and full_price[low - 1] >= window_floor - 1e-12
                 ):
                     low -= 1
                 while (
                     high + 1 < count
-                    and greedy_powers[high + 1] == 0
+                    and peak_powers[high + 1] == 0
                     and high + 1 not in used
                     and full_price[high + 1] >= window_floor - 1e-12
                 ):
                     high += 1
                 used.update(range(low, high + 1))
-                before = soc_before(greedy_powers)
+                before = soc_before(peak_powers)
                 existing = (
                     max(0.0, (before[low] - min_soc_pct) / 100 * capacity_kwh)
                     if initial_value_eur_per_kwh is not None
@@ -800,9 +800,9 @@ def plan_quarters(
                 for index in candidates:
                     if sold_ac >= max_sell_stored * eff - 1e-9:
                         break
-                    if greedy_powers[index] != 0:
+                    if peak_powers[index] != 0:
                         continue
-                    before = soc_before(greedy_powers)
+                    before = soc_before(peak_powers)
                     cap = min(max_power_w, sale_cap_at(index, before[index]))
                     if cap <= 0:
                         continue
@@ -820,7 +820,7 @@ def plan_quarters(
                     tentative: list[tuple[int, float, str, float]] = []
                     opportunities: list[tuple[float, int, float, str]] = []
                     for index in range(low):
-                        if greedy_powers[index] != 0:
+                        if peak_powers[index] != 0:
                             continue
                         ac_cap = max_power_w * hours[index] / 1000
                         opportunities.append((prices[index], index, ac_cap, "grid"))
@@ -837,29 +837,29 @@ def plan_quarters(
                     for cost, index, ac_max, kind in opportunities:
                         if need_ac <= 1e-9:
                             break
-                        if greedy_powers[index] != 0:
+                        if peak_powers[index] != 0:
                             continue
                         # A charge at `index` raises the SOC on the whole tail;
                         # clamp to the room that keeps the tail <= 100 %.
-                        tail_max = max(soc_after(greedy_powers)[index:])
+                        tail_max = max(soc_after(peak_powers)[index:])
                         ac_room = max(0.0, (100.0 - tail_max) / 100 * capacity_kwh / eff)
                         ac = min(need_ac, ac_max, ac_room)
                         if ac <= 1e-9:
                             continue
                         power = min(max_power_w, ac * 1000 / hours[index])
-                        old_power = greedy_powers[index]
-                        old_source = greedy_sources[index]
-                        greedy_powers[index] = -power
-                        greedy_sources[index] = kind
-                        if max(soc_after(greedy_powers)[index:]) > 100 + 1e-9:
-                            greedy_powers[index] = old_power
-                            greedy_sources[index] = old_source
+                        old_power = peak_powers[index]
+                        old_source = peak_sources[index]
+                        peak_powers[index] = -power
+                        peak_sources[index] = kind
+                        if max(soc_after(peak_powers)[index:]) > 100 + 1e-9:
+                            peak_powers[index] = old_power
+                            peak_sources[index] = old_source
                             continue
                         tentative.append((index, old_power, old_source, cost))
                         need_ac -= power * hours[index] / 1000
                     for index, power in sold:
-                        greedy_powers[index] = power
-                    after = soc_after(greedy_powers)
+                        peak_powers[index] = power
+                    after = soc_after(peak_powers)
                     revenue = sum(
                         slot_sale_price(index, power) * power * hours[index] / 1000
                         for index, power in sold
@@ -871,7 +871,7 @@ def plan_quarters(
                         else 0.0
                     )
                     charge_cost = sum(
-                        -greedy_powers[index] * hours[index] / 1000 * cost
+                        -peak_powers[index] * hours[index] / 1000 * cost
                         for index, _, _, cost in tentative
                     )
                     gain = (
@@ -887,30 +887,30 @@ def plan_quarters(
                     ):
                         break
                     for index, _ in sold:
-                        greedy_powers[index] = 0.0
+                        peak_powers[index] = 0.0
                     for index, old_power, old_source, _ in tentative:
-                        greedy_powers[index] = old_power
-                        greedy_sources[index] = old_source
+                        peak_powers[index] = old_power
+                        peak_sources[index] = old_source
                     sold.pop()
-            after = soc_after(greedy_powers)
+            after = soc_after(peak_powers)
             revenue = 0.0
             purchase = 0.0
             for index in range(count):
-                power = greedy_powers[index]
+                power = peak_powers[index]
                 ac = power * hours[index] / 1000
                 if power > 0:
                     revenue += slot_sale_price(index, power) * ac
                 elif power < 0:
                     cost = (
                         prices[index] - taxes[index]
-                        if greedy_sources[index] == "solar"
+                        if peak_sources[index] == "solar"
                         else prices[index]
                     )
                     purchase += cost * -ac
             drawn = max(0.0, (initial_soc_pct - after[-1]) / 100 * capacity_kwh)
             if initial_value_eur_per_kwh is not None:
                 purchase += drawn * initial_value_eur_per_kwh
-            return greedy_powers, greedy_sources, revenue - purchase
+            return peak_powers, peak_sources, revenue - purchase
 
         chronological = attempt(sorted(seeds))
         by_price = attempt(sorted(seeds, key=lambda s: (-full_price[s], s)))
@@ -960,12 +960,12 @@ def plan_quarters(
         state = previous_state
 
     strategy = "dp"
-    greedy = greedy_plan()
-    if greedy is not None and greedy[2] > profit + 1e-9:
-        powers = greedy[0]
-        charge_sources = greedy[1]
-        profit = greedy[2]
-        strategy = "greedy"
+    peak = peak_plan()
+    if peak is not None and peak[2] > profit + 1e-9:
+        powers = peak[0]
+        charge_sources = peak[1]
+        profit = peak[2]
+        strategy = "peak"
 
     def boost_terminal_slots() -> None:
         """Run the last slot of a block that reaches its SOC target at max power.
