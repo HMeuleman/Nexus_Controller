@@ -758,8 +758,8 @@ slot goes from −9062 W to 0 W under either freeze.
 
 **Behavior:**
 
-1. New number setting `SET_PLAN_FREEZE_QUARTERS` (`plan_freeze_quarters`, 0–48, default **8**
-   = 2 h; 0 = only the running quarter, the old behavior). Changing it triggers a replan
+1. New number setting `SET_PLAN_FREEZE_QUARTERS` (`plan_freeze_quarters`, 0–48, default **12**
+   = 3 h; 0 = only the running quarter, the old behavior). Changing it triggers a replan
    (`set_setting`).
 2. In `_async_experimental_quarter_plan`, the previous plan's slots (plus `_quarter_commitment`)
    are matched to the next `N` price quarters by `forecast_start`. The frozen prefix keeps the
