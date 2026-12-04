@@ -96,6 +96,7 @@ from .const import (
     SET_PID_START_ERROR,
     SET_PID_STOP_ERROR,
     SET_PLAN_FREEZE_QUARTERS,
+    SET_PLAN_INTERVAL_S,
     SET_PLANNER_OVERRIDE,
     SET_POWERSAVE_COOLDOWN,
     SET_POWERSAVE_DURATION,
@@ -160,9 +161,25 @@ PHASE_SETTLE_S = 0.5
 # Gains are defined at this sample interval; faster meters get proportionally smaller steps.
 GAIN_REFERENCE_INTERVAL_S = 10.0
 HOLD_POWER_W = 50.0
-EXPERIMENTAL_PLAN_INTERVAL_S = 300.0
 EXPERIMENTAL_PLAN_RETRY_S = 30.0
-EXPERIMENTAL_PLAN_MAX_AGE_S = EXPERIMENTAL_PLAN_INTERVAL_S + 60.0
+# Replan ticks are aligned to the wall clock: every plan_interval_s seconds, ticking
+# PLAN_TICK_BEFORE_END_S before each interval boundary (900 s -> :13/:28/:43/:58, i.e.
+# 2 min before the quarter ends). Input changes replan immediately via _quarter_refresh_pending.
+DEFAULT_PLAN_INTERVAL_S = 900.0
+PLAN_TICK_BEFORE_END_S = 120.0
+PLAN_INTERVAL_MIN_S = 60.0
+PLAN_INTERVAL_MAX_S = 900.0
+
+
+def plan_interval_s(settings: dict) -> float:
+    """Replan interval from settings, clamped to [PLAN_INTERVAL_MIN_S, PLAN_INTERVAL_MAX_S]."""
+    try:
+        interval = float(settings.get(SET_PLAN_INTERVAL_S, DEFAULT_PLAN_INTERVAL_S))
+    except (TypeError, ValueError):
+        interval = DEFAULT_PLAN_INTERVAL_S
+    if not math.isfinite(interval):
+        interval = DEFAULT_PLAN_INTERVAL_S
+    return min(max(interval, PLAN_INTERVAL_MIN_S), PLAN_INTERVAL_MAX_S)
 MIN_MEASUREMENT_MAX_AGE_S = 120.0
 
 
@@ -188,6 +205,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         self._quarter_commitment: dict | None = None
         self._quarter_task: asyncio.Task | None = None
         self._quarter_last_start: float | None = None
+        self._quarter_next_tick: float | None = None
         self._quarter_refresh_pending = False
         self._planner_startup_ready = False
         self._quarter_status = "unavailable"
@@ -423,6 +441,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             SET_NOM_DISCHARGE_MIN_DEMAND_W,
             SET_CAPACITY_CORRECTION,
             SET_PLAN_FREEZE_QUARTERS,
+            SET_PLAN_INTERVAL_S,
         ) and self.settings.get(key) != value:
             self._quarter_refresh_pending = True
         self.settings[key] = value
@@ -1192,19 +1211,29 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         started = time.monotonic()
         if self._quarter_task is not None and not self._quarter_task.done():
             return
-        if (
-            not getattr(self, "_quarter_refresh_pending", False)
-            and self._quarter_last_start is not None
-            and started - self._quarter_last_start
-            < (
-                EXPERIMENTAL_PLAN_INTERVAL_S
-                if self._quarter_status == "experimental"
-                else EXPERIMENTAL_PLAN_RETRY_S
-            )
-        ):
-            return
+        pending = bool(getattr(self, "_quarter_refresh_pending", False))
+        interval = plan_interval_s(getattr(self, "settings", {}) or {})
+        # Wall-clock aligned ticks: every `interval` s, PLAN_TICK_BEFORE_END_S before
+        # each interval boundary (900 s -> :13/:28/:43/:58 = 2 min before quarter end).
+        phase = (interval - PLAN_TICK_BEFORE_END_S) % interval
+        now_ts = now.timestamp()
+        next_tick = (math.floor((now_ts - phase) / interval) + 1) * interval + phase
+        if not pending:
+            if self._quarter_status != "experimental":
+                # No plan yet: retry quickly instead of waiting for the next tick.
+                if (
+                    self._quarter_last_start is not None
+                    and started - self._quarter_last_start < EXPERIMENTAL_PLAN_RETRY_S
+                ):
+                    return
+            elif (
+                getattr(self, "_quarter_next_tick", None) is not None
+                and now_ts < self._quarter_next_tick
+            ):
+                return
         self._quarter_refresh_pending = False
         self._quarter_last_start = started
+        self._quarter_next_tick = next_tick
         self._quarter_task = self.hass.async_create_task(
             self._async_run_experimental_quarter_plan(data.copy(), now, limits)
         )
@@ -2362,7 +2391,8 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         try:
             created = datetime.fromisoformat(self.experimental_quarter_plan["generated_at"])
             age = now.timestamp() - created.timestamp()
-            if created.tzinfo is None or not 0 <= age <= EXPERIMENTAL_PLAN_MAX_AGE_S:
+            max_age = plan_interval_s(getattr(self, "settings", {}) or {}) + 60.0
+            if created.tzinfo is None or not 0 <= age <= max_age:
                 return idle
             planned_earnings = float(self.experimental_quarter_plan["minimum_earnings_eur_kwh"])
             current_earnings = float(self.settings[SET_MIN_EARNINGS])

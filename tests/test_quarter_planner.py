@@ -32,6 +32,7 @@ from custom_components.nexus_controller.const import (
     SET_NOM_CHARGE_MIN_SURPLUS_W,
     SET_NOM_DISCHARGE_MIN_DEMAND_W,
     SET_PLAN_FREEZE_QUARTERS,
+    SET_PLAN_INTERVAL_S,
     SET_PLANNER_OVERRIDE,
     SET_RESERVED_ROOM,
     SET_TAX,
@@ -1609,6 +1610,7 @@ def test_coordinator_rejects_stale_plan_and_changed_current_price():
             SET_MIN_EARNINGS: 0.15,
             SET_EXPORT_INCLUDES_TAX: False,
             SET_TAX: 0.11,
+            SET_PLAN_INTERVAL_S: 300,
         },
         sample_estimator=SimpleNamespace(interval_s=10),
         price_forecast=[(now, 0.50)],
@@ -2545,7 +2547,10 @@ def test_diagnostic_planning_is_backgrounded_and_does_not_duplicate_work():
     asyncio.run(scenario())
 
 
-def test_diagnostic_planning_runs_every_five_minutes(monkeypatch):
+def test_diagnostic_planning_ticks_on_wall_clock_aligned_interval(monkeypatch):
+    """§10.21: ticks are aligned to the wall clock every plan_interval_s, ticking
+    PLAN_TICK_BEFORE_END_S (120 s) before each interval boundary — for the default
+    900 s that is :13/:28/:43/:58, i.e. 2 min before the quarter ends."""
     clock = [1000.0]
     monkeypatch.setattr(coordinator_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
 
@@ -2555,27 +2560,85 @@ def test_diagnostic_planning_runs_every_five_minutes(monkeypatch):
         battery_capacity_kwh=20.8,
         effective_capacity_kwh=20.8,
         _update_capacity_factor=lambda *args, **kwargs: None,
+            settings={SET_PLAN_INTERVAL_S: 900},
             _quarter_task=None,
             _quarter_last_start=None,
             _quarter_status="unavailable",
             _async_run_experimental_quarter_plan=run,
             hass=SimpleNamespace(async_create_task=asyncio.create_task),
         )
-        now = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
-        NexusCoordinator._schedule_experimental_quarter_plan(coordinator, {}, now, (5000, 5000))
+        base = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
+        NexusCoordinator._schedule_experimental_quarter_plan(coordinator, {}, base, (5000, 5000))
         await coordinator._quarter_task
-
-        coordinator._quarter_status = "experimental"
-        clock[0] += 299
-        NexusCoordinator._schedule_experimental_quarter_plan(coordinator, {}, now, (5000, 5000))
         assert run.await_count == 1
 
-        clock[0] += 1
-        NexusCoordinator._schedule_experimental_quarter_plan(coordinator, {}, now, (5000, 5000))
+        coordinator._quarter_status = "experimental"
+        # Next aligned tick for interval 900 with a 120 s lead is 12:13.
+        NexusCoordinator._schedule_experimental_quarter_plan(
+            coordinator, {}, base + timedelta(minutes=12, seconds=59), (5000, 5000)
+        )
+        assert run.await_count == 1
+        NexusCoordinator._schedule_experimental_quarter_plan(
+            coordinator, {}, base + timedelta(minutes=13), (5000, 5000)
+        )
         await coordinator._quarter_task
         assert run.await_count == 2
 
+        # A pending refresh (input change) bypasses the alignment and runs at once.
+        coordinator._quarter_refresh_pending = True
+        NexusCoordinator._schedule_experimental_quarter_plan(
+            coordinator, {}, base + timedelta(minutes=14), (5000, 5000)
+        )
+        await coordinator._quarter_task
+        assert run.await_count == 3
+        # The next regular tick is still the aligned 12:28.
+        assert coordinator._quarter_next_tick == (base + timedelta(minutes=28)).timestamp()
+
     asyncio.run(scenario())
+
+
+def test_plan_age_limit_follows_plan_interval_setting():
+    """§10.21: the execution-time staleness gate is plan_interval_s + 60 (default 960 s)."""
+    now = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
+    slot = {
+        "start": now.isoformat(),
+        "forecast_start": now.isoformat(),
+        "duration_hours": 0.25,
+        "price_eur_kwh": 0.50,
+        "export_tax_eur_kwh": 0.11,
+        "power_w": 5000.0,
+        "discharge_mode": "export",
+    }
+    coordinator = SimpleNamespace(
+        battery_capacity_kwh=20.8,
+        effective_capacity_kwh=20.8,
+        _update_capacity_factor=lambda *args, **kwargs: None,
+        experimental_quarter_plan={
+            "generated_at": now.isoformat(),
+            "minimum_earnings_eur_kwh": 0.15,
+            "slots": [slot],
+        },
+        _quarter_status="experimental",
+        settings={
+            SET_MIN_DISCHARGE_SOC: 10,
+            SET_MIN_EARNINGS: 0.15,
+            SET_EXPORT_INCLUDES_TAX: False,
+            SET_TAX: 0.11,
+        },
+        sample_estimator=SimpleNamespace(interval_s=10),
+        price_forecast=[(now, 0.50)],
+        price_forecast_taxes={},
+        _planner_measurement_ages=lambda moment: (1, 1, 1, 1, 1),
+    )
+    data = {CONF_BATTERY_SOC: 80.0, CONF_ELECTRICITY_PRICE: 0.50}
+
+    def action(moment):
+        return NexusCoordinator._planner_action(
+            coordinator, data, moment, (100.0, 100.0, 100.0), 0.0, (3000.0, 3000.0)
+        )
+
+    assert action(now + timedelta(seconds=899)).mode == "discharge"
+    assert action(now + timedelta(seconds=961)).mode == "idle"
 
 
 def test_unavailable_startup_plan_retries_before_five_minutes(monkeypatch):
@@ -2774,7 +2837,8 @@ def test_enabling_planner_requests_immediate_recalculation(monkeypatch):
         clock[0] += 299
         await refresh()
         assert run.await_count == 1
-        clock[0] += 1
+        # The next regular tick is the wall-clock aligned one (12:05 -> 12:13).
+        now = datetime(2026, 11, 9, 12, 13, tzinfo=UTC)
         await refresh()
         await coordinator._quarter_task
         assert run.await_count == 2

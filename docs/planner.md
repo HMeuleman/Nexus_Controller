@@ -7,7 +7,7 @@
 
 ```
 price forecast (entity attr) ─┐
-                               ├─► quarter planner (every 5 min) ─► experimental_quarter_plan (sensor attrs)
+                               ├─► quarter planner (every plan_interval_s, default 900 s) ─► experimental_quarter_plan (sensor attrs)
 ML solar hourly (optional) ────┘            │ per-15-min slot: power_w, charge_source, discharge_mode, soc_pct
                                              ▼
                           per control sample (~10 s): _planner_action() validates the current slot
@@ -20,7 +20,8 @@ ML solar hourly (optional) ────┘            │ per-15-min slot: power
 
 1. **Quarter planner** (`quarter_planner.py`, pure/offline functions): decides *per 15-minute
    quarter* a battery power for the whole price-forecast horizon. Scheduled by the coordinator
-   every `EXPERIMENTAL_PLAN_INTERVAL_S = 300` s (earlier when settings changed), published as the
+   every `plan_interval_s` (default 900 s, wall-clock aligned, ticking 2 min before each
+   interval ends — earlier when settings changed), published as the
    `experimental_quarter_plan` dict on sensor `sensor.kelder_nexus_controller_experimenteel_kwartierplan`.
 2. **Per-sample controller** (coordinator + `control.py`): every grid sample (~10 s, `sample_estimator`)
    validates the planner's *current* slot against live measurements and turns it into a device
@@ -50,7 +51,8 @@ The plan slot carries the intent: `power_w` (sign: **+ = discharge, − = charge
 ## 3. Quarter plan generation
 
 - Scheduled in `_schedule_experimental_quarter_plan` (`coordinator.py:1134`): at most one task at a
-  time, every 300 s, or sooner when `_quarter_refresh_pending` was set by `set_setting()` for
+  time, on wall-clock aligned ticks every `plan_interval_s` (default 900 s), or sooner when
+  `_quarter_refresh_pending` was set by `set_setting()` for
   planner-relevant keys (`min_discharge_soc`, `min_earnings_per_kwh`, `export_includes_tax`,
   `tax`, `reserved_room_w`).
 - `_async_experimental_quarter_plan` (`coordinator.py:1204`) builds inputs:
@@ -940,7 +942,37 @@ python sim/plan_interval_replay.py --trace <dir> --hours 48 --intervals 300 600 
   dominated by live execution caps (phase/BMS), not by the interval — differences between
   variants are noise.
 
-**Decision:** the interval does not materially change the outcome; keep 5 min. The
-running-quarter commitment plus the freeze window already stabilize execution, and 5 min lets
-the planner react to fresh SOC/price quotes sooner (which §10.13 showed is mostly beneficial).
+**Decision (revised in §10.21):** per-quarter planning (900 s) — see §10.21.
 `sim/plan_interval_replay.py` remains available to re-test on future windows.
+
+### 10.21 Replan interval as a setting; default per-quarter (900 s, tick 2 min before quarter end) — **IMPLEMENTED**
+
+**Why (user preference, backed by §10.20):** the §10.20 replay showed the interval barely
+changes the block structure or the total estimated profit (6.357/6.357/6.399 € over 48 h for
+5/10/15 min), but per-quarter values differed in 29/193 quarters — and the freshest SOC is
+known right before a quarter starts. The user prefers planning once per quarter (tick 2 min
+before the end of the quarter, :13/:28/:43/:58), with immediate replans on input changes.
+
+**Behavior:**
+
+1. New number setting `SET_PLAN_INTERVAL_S` (`plan_interval_s`, 60–900 s, step 60, default
+   **900**), translations in strings/en/nl; added to the `_quarter_refresh_pending` key list in
+   `set_setting()`, so changing it replans immediately (the input-change trigger the user asked
+   about already exists for all planner-relevant settings).
+2. `_schedule_experimental_quarter_plan` no longer uses a fixed 300 s monotonic interval. Ticks
+   are **aligned to the wall clock**: every `interval` seconds, ticking `PLAN_TICK_BEFORE_END_S =
+   120` s before each interval boundary (`phase = (interval − 120) % interval`; for 900 s that
+   is :13/:28/:43/:58). The next tick is stored in `_quarter_next_tick`. While no plan is
+   available (`_quarter_status != "experimental"`) it still retries every
+   `EXPERIMENTAL_PLAN_RETRY_S = 30` s. `_quarter_refresh_pending` (set by `set_setting()` for
+   planner-relevant inputs) bypasses the alignment and replans at once.
+3. The execution-time staleness gate in `_planner_action` scales with the interval:
+   plan age ≤ `plan_interval_s + 60` s (was fixed 360 s; default now 960 s).
+4. The replay tool `sim/plan_interval_replay.py` emulates the same alignment (`--offsets`),
+   so intervals can be compared with identical tick phases.
+
+**Tests:** `test_diagnostic_planning_ticks_on_wall_clock_aligned_interval` (tick at :13,
+no tick at :12:59, pending bypass, next tick :28), `test_plan_age_limit_follows_plan_interval_setting`
+(960 s boundary at default), updated `test_diagnostic_planning_runs_every_five_minutes` →
+aligned-tick semantics, updated `test_enabling_planner_requests_immediate_recalculation`,
+`test_coordinator_rejects_stale_plan_and_changed_current_price` (explicit 300 s interval).

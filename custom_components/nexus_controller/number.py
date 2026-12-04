@@ -35,6 +35,7 @@ from .const import (
     SET_PID_START_ERROR,
     SET_PID_STOP_ERROR,
     SET_PLAN_FREEZE_QUARTERS,
+    SET_PLAN_INTERVAL_S,
     SET_POWERSAVE_COOLDOWN,
     SET_POWERSAVE_DURATION,
     SET_POWERSAVE_INTERVAL,
@@ -188,6 +189,14 @@ SETTINGS = (
         native_max_value=48,
         native_step=1,
         native_unit_of_measurement="quarters",
+    ),
+    NexusNumberDescription(
+        key=SET_PLAN_INTERVAL_S,
+        translation_key=SET_PLAN_INTERVAL_S,
+        native_min_value=60,
+        native_max_value=900,
+        native_step=60,
+        native_unit_of_measurement="s",
     ),
     NexusNumberDescription(
         key=SET_DISCHARGE_OFFSET,
