@@ -767,9 +767,9 @@ slot goes from −9062 W to 0 W under either freeze.
 2. In `_async_experimental_quarter_plan`, the previous plan's slots (plus `_quarter_commitment`)
    are matched to the next `N` price quarters by `forecast_start`. The frozen prefix keeps the
    first quarters up to the first slot that is missing, has a changed price/tax quote
-   (§10.9 semantics: replan from there), or is a NOM block beyond the running quarter
-   (`charge_source == "solar"` or `discharge_mode == "nom"` — their solar/demand predictions
-   vary between replans). The running quarter itself is always committed as before, even if
+   (§10.9 semantics: replan from there), or — beyond the running quarter — is not a discharge
+   (see §10.19: `charge_source == "solar"`, `discharge_mode == "nom"`, or `power_w <= 0` all
+   end the prefix). The running quarter itself is always committed as before, even if
    NOM. If the previous plan's `minimum_earnings_eur_kwh` differs from the current setting,
    the freeze is reduced to the running quarter.
 3. Frozen slots are published unchanged (power/source/mode kept; quotes refreshed to the
@@ -877,3 +877,28 @@ graphable over time (apexcharts / HA history).
 
 **Tests:** `tests/test_quarter_planner.py::test_coordinator_publishes_planned_profit_sensor_value`;
 `tests/test_manifest.py` asserts the `planned_profit` translation key in en/nl.
+
+### 10.19 Freeze only discharge slots beyond the running quarter — **IMPLEMENTED**
+
+**Why (user theory, confirmed by replay):** §10.15 froze *all* non-NOM slots in the window,
+including charge and idle slots. A discharge is backed by energy already stored (or an
+earlier charge), so it stays valid across replans — but a charge block's size depends on the
+actual SOC at that time, and idle slots block new opportunities. Observed failure (night
+2026-12-03→04): after a manual drain (~19:45–19:58 UTC, SOC → ~8 %) the frozen prefix kept
+the cheap early-morning slots (04:30–05:45 UTC, 0.43–0.50 €/kWh) locked as idle, so the planner
+could only append work beyond the 3 h freeze window and topped up at 06:00–06:45 UTC
+(0.55–0.88 €/kWh), ending at 89 % instead of charging cheaply to 100 %.
+
+**Behavior:** in the freeze loop of `_async_experimental_quarter_plan`, beyond the running
+quarter (`index > 0`) the frozen prefix now also ends at the first slot with
+`power_w <= 0` (idle or charge), in addition to the existing breaks (missing slot, changed
+price/tax quote, NOM block). Only positive-power discharge slots (`discharge_mode`
+`"export"`; NOM already breaks) are kept frozen. The running quarter itself is still always
+committed as before, whatever its action. Loss-making charge blocks are already rejected at
+planning time by §10.17 (peak marginal-charge filter) and the DP margin filter, so freezing
+future charge slots is no longer needed to prevent them.
+
+**Tests:** `tests/test_quarter_planner.py` — `test_freeze_window_stops_at_charge_slot_beyond_running_quarter`,
+`test_freeze_window_stops_at_idle_slot_beyond_running_quarter`,
+`test_freeze_window_keeps_discharge_chain_beyond_running_quarter` (plus the existing
+`test_freeze_*` suite, which uses discharge slots and still passes unchanged).

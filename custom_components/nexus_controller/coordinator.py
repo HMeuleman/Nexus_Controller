@@ -1303,10 +1303,13 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         export_reserve = _export_reserve_soc(
             minimum_soc, bool(self.settings[SET_EXPORT_INCLUDES_TAX])
         )
-        # Freeze window: the next SET_PLAN_FREEZE_QUARTERS quarters keep the non-NOM
+        # Freeze window: the next SET_PLAN_FREEZE_QUARTERS quarters keep the discharge
         # actions of the previous plan instead of being replanned from scratch (before,
-        # only the running quarter was committed). NOM blocks (nom charge/discharge)
-        # end the frozen prefix: their solar/demand predictions vary between replans.
+        # only the running quarter was committed). A discharge is backed by energy
+        # already stored, so it stays valid; charge and idle slots end the frozen
+        # prefix — a charge block's size depends on the actual SOC at that time, which
+        # manual actions change. NOM blocks (nom charge/discharge) also end the prefix:
+        # their solar/demand predictions vary between replans.
         freeze_quarters = int(self.settings.get(SET_PLAN_FREEZE_QUARTERS, 1) or 0)
         # 0 means "only the running quarter is committed" (the old behavior).
         freeze_quarters = min(max(freeze_quarters, 1), 48)
@@ -1351,9 +1354,13 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                     and (
                         slot.get("charge_source") == "solar"
                         or slot.get("discharge_mode") == "nom"
+                        or float(slot.get("power_w") or 0.0) <= 0.0
                     )
                 ):
-                    # NOM blocks beyond the running quarter stay replannable.
+                    # Beyond the running quarter only discharge is frozen: charge and
+                    # idle slots stay replannable (a charge block depends on the actual
+                    # SOC, which manual actions change), and NOM blocks stay replannable
+                    # because their solar/demand predictions vary between replans.
                     break
                 frozen.append(slot.copy())
         active = frozen[0] if frozen else None
@@ -1469,8 +1476,9 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                 "inventory levels; per-slot predicted house demand with NOM gated off where "
                 "the prediction is missing; solar omitted unless forecast is complete; "
                 "missing forecast tax uses fallback; estimated profit excludes any retained "
-                "frozen slots; non-NOM slots within the freeze window are kept from the "
-                "previous plan; future phase limits may reduce actual power"
+                "frozen slots; discharge slots within the freeze window are kept from the "
+                "previous plan (charge/idle/NOM stay replannable); future phase limits may "
+                "reduce actual power"
             ),
             "slots": [
                 *frozen_slots,

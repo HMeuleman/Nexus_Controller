@@ -3897,6 +3897,91 @@ def test_freeze_reduced_to_running_quarter_when_min_earnings_changed():
     assert slots[1]["power_w"] != 7000.0
 
 
+def _freeze_with_slot_powers(freeze, powers_modes):
+    """Build a previous plan with the given (power_w, charge_source, discharge_mode)
+    per forecast quarter and run one planning tick."""
+    start = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
+    now = start + timedelta(minutes=5)
+    forecast = [
+        (start, 0.80),
+        (start + timedelta(minutes=15), 0.20),
+        (start + timedelta(minutes=30), 0.90),
+        (start + timedelta(minutes=45), 0.85),
+    ]
+    previous = [
+        {
+            "forecast_start": s.isoformat(),
+            "price_eur_kwh": p,
+            "export_tax_eur_kwh": 0.0,
+            "power_w": power,
+            "charge_source": source,
+            "discharge_mode": mode,
+        }
+        for (s, p), (power, source, mode) in zip(forecast, powers_modes, strict=True)
+    ]
+    coordinator = _freeze_coordinator(start, forecast, previous, freeze)
+    data = {CONF_BATTERY_SOC: 50.0, "tax_used": 0.0}
+    asyncio.run(
+        NexusCoordinator._async_experimental_quarter_plan(coordinator, data, now, (10000, 10000))
+    )
+    return coordinator, data
+
+
+def test_freeze_window_stops_at_charge_slot_beyond_running_quarter():
+    """§10.19: only discharge is frozen beyond the running quarter — a charge block
+    depends on the actual SOC (manual actions change it), so it stays replannable."""
+    coordinator, data = _freeze_with_slot_powers(
+        4,
+        [
+            (8000.0, "none", "export"),
+            (-9000.0, "grid", "none"),  # charge slot: must end the frozen prefix
+            (6000.0, "none", "export"),
+            (5000.0, "none", "export"),
+        ],
+    )
+    assert data["experimental_quarter_plan"] == "experimental"
+    slots = coordinator.experimental_quarter_plan["slots"]
+    assert slots[0]["power_w"] == 8000.0  # running quarter still committed
+    assert slots[1]["power_w"] != -9000.0  # charge slot replanned, not frozen
+    assert slots[2]["power_w"] != 6000.0  # everything after the charge is replanned too
+
+
+def test_freeze_window_stops_at_idle_slot_beyond_running_quarter():
+    """§10.19: an idle slot beyond the running quarter also ends the frozen prefix,
+    so a new cheap charge opportunity there can be planned."""
+    coordinator, data = _freeze_with_slot_powers(
+        4,
+        [
+            (8000.0, "none", "export"),
+            (0.0, "none", "none"),  # idle slot: must end the frozen prefix
+            (6000.0, "none", "export"),
+            (5000.0, "none", "export"),
+        ],
+    )
+    assert data["experimental_quarter_plan"] == "experimental"
+    slots = coordinator.experimental_quarter_plan["slots"]
+    assert slots[0]["power_w"] == 8000.0  # running quarter still committed
+    # The cheap 0.20 slot is replanned and used for charging, not frozen idle.
+    assert slots[1]["power_w"] < 0.0
+    # The prefix after the idle slot is not frozen either.
+    assert slots[2]["power_w"] != 6000.0
+
+
+def test_freeze_window_keeps_discharge_chain_beyond_running_quarter():
+    """§10.19: contiguous export discharge slots beyond the running quarter stay frozen."""
+    coordinator, data = _freeze_with_slot_powers(
+        4,
+        [
+            (8000.0, "none", "export"),
+            (7000.0, "none", "export"),
+            (6000.0, "none", "export"),
+            (5000.0, "none", "export"),
+        ],
+    )
+    slots = coordinator.experimental_quarter_plan["slots"]
+    assert [s["power_w"] for s in slots[:4]] == [8000.0, 7000.0, 6000.0, 5000.0]
+
+
 def test_export_below_reserve_allowed_when_net_sale_clears_floor():
     """§10.16: below the reserve, a slot whose net sale price still clears
     stored value + min profit may export at full power (NOM cannot absorb it all)."""
