@@ -902,3 +902,45 @@ future charge slots is no longer needed to prevent them.
 `test_freeze_window_stops_at_idle_slot_beyond_running_quarter`,
 `test_freeze_window_keeps_discharge_chain_beyond_running_quarter` (plus the existing
 `test_freeze_*` suite, which uses discharge slots and still passes unchanged).
+
+### 10.20 Replay investigation: does the replan interval (5 vs 10 vs 15 min) change the plan? — **INVESTIGATED**
+
+**Question (user):** the planner replans every 5 min (`EXPERIMENTAL_PLAN_INTERVAL_S = 300`) —
+is that too much? Replay the last 2 days locally with 5, 10 and 15 min intervals (15 min ticking
+2 min before the end of each quarter, i.e. at :13/:28/:43/:58), in parallel, and compare the
+plan each variant has in effect at every quarter start.
+
+**Method:** new offline tool `sim/plan_interval_replay.py`. Unlike `sim/planner_replay.py`
+(which calls `plan_quarters` directly) it calls the real
+`NexusCoordinator._async_experimental_quarter_plan` per tick, so the running-quarter
+commitment and the §10.15/§10.19 freeze window are replayed faithfully. Each variant runs in
+its own process (`ProcessPoolExecutor`). Trace = 48 h of exported history (2026-12-02 07:43Z →
+2026-12-04 07:43Z: battery power, price, SOC, stored value; the history API returns at most
+~24 h per query, so fetch consecutive 24 h windows and merge). Caveats: within the window the
+*actual* price curve is used as the forecast (perfect foresight — biases all variants equally,
+so the between-variant comparison stays valid), and solar/demand are approximated by tiling
+the current 24 h snapshots over the window.
+
+```
+python sim/plan_interval_replay.py --trace <dir> --hours 48 --intervals 300 600 900 --offsets 0 0 780
+```
+
+**Findings (48 h, 193 quarters, 420/210/140 replans):**
+
+- 29/193 quarters (15 %) had a *different* planned power at quarter start between variants,
+  max |ΔP| ≈ 9.4 kW on a single quarter — but the differences are almost all intra-block
+  power splits (same charge/discharge block, different per-quarter split, e.g. the
+  2026-12-03 03:15–06:00 night-charge block), not different block structure.
+- Total estimated profit at the end of the window is virtually identical:
+  5 min **6.357 €**, 10 min **6.357 €**, 15 min@:13 **6.399 €**.
+- The 2026-12-04 04:30–05:30 cheap slots (0.43–0.50 €/kWh) show the §10.19 effect: with the
+  fixed discharge-only freeze the 5-min variant plans charging there (−3 to −5 kW), while
+  the live run (v0.8.2, stale freeze) delivered 0 W.
+- mean |planned − actual| per variant (2397 / 2115 / 2290 W over ~55 active quarters) is
+  dominated by live execution caps (phase/BMS), not by the interval — differences between
+  variants are noise.
+
+**Decision:** the interval does not materially change the outcome; keep 5 min. The
+running-quarter commitment plus the freeze window already stabilize execution, and 5 min lets
+the planner react to fresh SOC/price quotes sooner (which §10.13 showed is mostly beneficial).
+`sim/plan_interval_replay.py` remains available to re-test on future windows.
