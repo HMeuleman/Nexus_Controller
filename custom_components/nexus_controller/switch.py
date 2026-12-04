@@ -16,6 +16,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     CONF_INVERTER_POWER,
+    DEBUG_SNAPSHOT_SWITCH,
     DOMAIN,
     MANUAL_CHARGE,
     MANUAL_DISCHARGE,
@@ -48,6 +49,7 @@ async def async_setup_entry(
             NexusPowerSaveSwitch(coordinator),
             NexusManualSwitch(coordinator, MANUAL_CHARGE, "charge"),
             NexusManualSwitch(coordinator, MANUAL_DISCHARGE, "discharge"),
+            NexusDebugSnapshotSwitch(coordinator),
         ]
     )
 
@@ -230,3 +232,35 @@ class NexusExportTaxSwitch(_NexusSwitch, RestoreEntity):
         """Value exported energy without taxes."""
         self.coordinator.set_setting(self._key, False)
         self.async_write_ha_state()
+
+
+class NexusDebugSnapshotSwitch(CoordinatorEntity[NexusCoordinator], SwitchEntity):
+    """One-shot 'click' switch: fetch the last debug_snapshot_hours of history into a
+    downloadable bundle under /local/nexus_controller_debug/<stamp>/ (§10.22)."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = DEBUG_SNAPSHOT_SWITCH
+
+    def __init__(self, coordinator: NexusCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.entry.entry_id}_{DEBUG_SNAPSHOT_SWITCH}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, coordinator.entry.entry_id)},
+            name="Nexus Controller",
+            manufacturer="Nexus Controller",
+            model="Solis Modbus entity bridge",
+        )
+
+    @property
+    def is_on(self) -> bool:
+        """On only while a snapshot is being written."""
+        return bool(getattr(self.coordinator, "_debug_snapshot_running", False))
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Write the snapshot, then the switch reads off again."""
+        await self.coordinator.async_debug_snapshot()
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Nothing to stop; the switch is a one-shot action."""

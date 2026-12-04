@@ -97,6 +97,7 @@
       "cycles_total": {"name": "Battery cycles total"},
       "earned_today": {"name": "Battery earned today"},
       "planned_profit": {"name": "Expected plan profit"},
+      "planned_power_now": {"name": "Planned power now (W)"},
       "sample_interval": {"name": "Detected grid sample interval"},
       "discharge_threshold": {"name": "Price from which the battery covers house load"},
       "solar_surplus_forecast": {"name": "Expected solar surplus"},
@@ -135,6 +136,7 @@
       "nom_discharge_min_demand_w": {"name": "Minimum predicted house demand for NOM discharge (W)"},
       "plan_freeze_quarters": {"name": "Freeze planned non-NOM quarters (quarters; 0 = only current)"},
       "plan_interval_s": {"name": "Quarter plan replan interval (s; tick 2 min before the interval ends)"},
+      "debug_snapshot_hours": {"name": "Debug snapshot history (hours)"},
       "discharge_offset_w": {"name": "Control offset (export when discharging, import when charging)"},
       "direction_delay_s": {"name": "Idle time before reversing direction"},
       "solar_block_discharge_w": {"name": "Solar production above which discharge is blocked"},
@@ -155,7 +157,8 @@
       "manual_charge": {"name": "Manual maximum charge"},
       "manual_discharge": {"name": "Manual maximum discharge"},
       "export_includes_tax": {"name": "Exported energy paid including tax"},
-      "capacity_correction_enabled": {"name": "Auto battery capacity correction"}
+      "capacity_correction_enabled": {"name": "Auto battery capacity correction"},
+      "debug_snapshot": {"name": "Make debug snapshot (last N hours)"}
     }
   }
 }

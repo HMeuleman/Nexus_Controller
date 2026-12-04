@@ -976,3 +976,32 @@ no tick at :12:59, pending bypass, next tick :28), `test_plan_age_limit_follows_
 (960 s boundary at default), updated `test_diagnostic_planning_runs_every_five_minutes` →
 aligned-tick semantics, updated `test_enabling_planner_requests_immediate_recalculation`,
 `test_coordinator_rejects_stale_plan_and_changed_current_price` (explicit 300 s interval).
+
+### 10.22 Debug snapshot "click" switch + graphable planned-power sensor — **IMPLEMENTED**
+
+**Why (user question):** someone else installs the integration and claims the planner is
+inefficient. What data do we need from their HA, and can a "click" entity fetch the last X
+hours into standard HA history so the user can view/export it? Answer: the recorder only
+keeps *states* in history (large attributes like plan slots and the Zonneplan forecast are
+stripped), so two complementary pieces:
+
+1. **Graphable/exportable right away:** new numeric sensor `planned_power_now` (W,
+   `state_class: measurement`) — the planned power of the currently running quarter,
+   published on every replan. Together with the existing `control_power` / `control_mode` /
+   `planned_profit` sensors this gives the plan-vs-actual comparison in standard HA history
+   (graphable, exportable via Developer Tools → Statistics / history download).
+2. **One-shot export bundle:** switch `debug_snapshot` ("Maak debug-snapshot") + number
+   `debug_snapshot_hours` (1–336 h, default **48**). Turning the switch on fetches recorder
+   history (`get_significant_states`) for all configured input/actuator entities and all
+   `sensor/number/switch.kelder_nexus_controller_*` entities over the window, plus current
+   states (live attributes included), the price-forecast attribute, settings and plan
+   metadata, and writes `www/nexus_controller_debug/<stamp>/` (served at
+   `/local/nexus_controller_debug/<stamp>/`): `history_raw.json` + `forecast_now.json` +
+   `states.json` in the exact trace format of `sim/planner_replay.py` /
+   `sim/plan_interval_replay.py` (so the bundle can be replayed offline), a per-quarter
+   `quarters.csv`, and a README. A persistent notification carries the download link.
+
+**Tests:** `tests/test_debug_snapshot.py` — `planned_power_now` published with the plan and
+`None` without; snapshot writes all files (history series, settings, plan_meta, CSV,
+README) and raises the notification with the `/local/...` link; the switch triggers
+`async_debug_snapshot` and reads off again.

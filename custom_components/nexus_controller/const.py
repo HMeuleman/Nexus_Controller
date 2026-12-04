@@ -78,6 +78,8 @@ SET_SOLAR_ML_PLANNER: Final = "solar_ml_planner_enabled"
 SET_CAPACITY_CORRECTION: Final = "capacity_correction_enabled"
 SET_PLAN_FREEZE_QUARTERS: Final = "plan_freeze_quarters"
 SET_PLAN_INTERVAL_S: Final = "plan_interval_s"
+SET_DEBUG_SNAPSHOT_HOURS: Final = "debug_snapshot_hours"
+DEBUG_SNAPSHOT_SWITCH: Final = "debug_snapshot"
 SET_POWERSAVE_COOLDOWN: Final = "powersave_cooldown_min"
 SET_POWERSAVE_LEAD: Final = "powersave_lead_min"
 SET_POWERSAVE_INTERVAL: Final = "powersave_maintenance_interval_h"
@@ -96,6 +98,25 @@ CONTROL_ENTITIES: Final = (
     CONF_CHARGE_POWER,
     CONF_DISCHARGE_ENABLE,
     CONF_DISCHARGE_POWER,
+)
+# Configured input/actuator entities whose recorder history goes into a debug snapshot (§10.22).
+DEBUG_HISTORY_CONF_KEYS: Final = (
+    *PHASE_POWER_ENTITIES,
+    CONF_BATTERY_SOC,
+    CONF_ELECTRICITY_PRICE,
+    CONF_PRICE_FORECAST,
+    *PV_POWER_ENTITIES,
+    CONF_BATTERY_POWER,
+    CONF_HOUSE_POWER,
+    CONF_HEATPUMP_POWER,
+    CONF_INVERTER_POWER,
+    *CONTROL_ENTITIES,
+)
+# Entity-id prefixes of this integration, included in a debug snapshot even for history.
+DEBUG_ENTITY_PREFIXES: Final = (
+    "sensor.kelder_nexus_controller_",
+    "number.kelder_nexus_controller_",
+    "switch.kelder_nexus_controller_",
 )
 MAX_BATTERY_POWER_W: Final = 10_000
 DEFAULT_FUSE_LIMIT_A: Final = 25
@@ -132,6 +153,7 @@ SETTING_DEFAULTS: Final[dict[str, float | bool]] = {
     SET_CAPACITY_CORRECTION: True,
     SET_PLAN_FREEZE_QUARTERS: 12,
     SET_PLAN_INTERVAL_S: 900,
+    SET_DEBUG_SNAPSHOT_HOURS: 48,
     SET_POWERSAVE_COOLDOWN: 10.0,
     SET_POWERSAVE_LEAD: 5.0,
     SET_POWERSAVE_INTERVAL: 24.0,
@@ -191,6 +213,7 @@ SENSOR_ENTITIES: Final = (
     "control_power",
     "control_status",
     "planned_profit",
+    "planned_power_now",
 )
 
 ENTITY_LABELS: Final = {
@@ -219,6 +242,7 @@ ENTITY_LABELS: Final = {
     "control_power": ("control_power", "W"),
     "control_status": ("control_status", None),
     "planned_profit": ("planned_profit", "EUR"),
+    "planned_power_now": ("planned_power_now", "W"),
     "powersave_status": ("powersave_status", None),
     "experimental_quarter_plan": ("experimental_quarter_plan", None),
     "demand_forecast": ("demand_forecast", "kWh"),
@@ -237,6 +261,7 @@ ENTITY_PRECISION: Final = {
     "cycles_today": 2,
     "earned_today": 2,
     "planned_profit": 3,
+    "planned_power_now": 0,
     "sample_interval": 1,
     "discharge_threshold": 3,
     "solar_surplus_forecast": 1,

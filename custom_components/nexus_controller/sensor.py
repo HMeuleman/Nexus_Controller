@@ -36,6 +36,7 @@ MEASUREMENT_KEYS = frozenset(
         "demand_temp_forecast",
         "demand_temp_actual",
         "planned_profit",
+        "planned_power_now",
     }
 )
 

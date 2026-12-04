@@ -103,6 +103,7 @@
       "cycles_total": {"name": "Batterijcycli totaal"},
       "earned_today": {"name": "Batterij verdiend vandaag"},
       "planned_profit": {"name": "Verwachte winst plan"},
+      "planned_power_now": {"name": "Gepland vermogen nu (W)"},
       "sample_interval": {"name": "Gedetecteerd meetinterval net"},
       "discharge_threshold": {"name": "Prijs vanaf waar de batterij het huisverbruik dekt"},
       "solar_surplus_forecast": {"name": "Verwacht zonneoverschot"},
@@ -141,6 +142,7 @@
       "nom_discharge_min_demand_w": {"name": "Minimaal voorspeld huisverbruik voor NOM-ontladen (W)"},
       "plan_freeze_quarters": {"name": "Bevries geplande niet-NOM kwartieren (kwartieren; 0 = alleen lopende)"},
       "plan_interval_s": {"name": "Kwartierplan-herplaninterval (s; tick 2 min voor einde interval)"},
+      "debug_snapshot_hours": {"name": "Debug-snapshot historie (uren)"},
       "discharge_offset_w": {"name": "Regel-offset (export bij ontladen, import bij laden)"},
       "direction_delay_s": {"name": "Rusttijd voor van richting wisselen"},
       "solar_block_discharge_w": {"name": "Zonneproductie waarboven ontladen wordt geblokkeerd"},
@@ -161,7 +163,8 @@
       "manual_charge": {"name": "Handmatig maximaal laden"},
       "manual_discharge": {"name": "Handmatig maximaal ontladen"},
       "export_includes_tax": {"name": "Teruglevering vergoed incl. belasting"},
-      "capacity_correction_enabled": {"name": "Automatische batterijcapaciteitscorrectie"}
+      "capacity_correction_enabled": {"name": "Automatische batterijcapaciteitscorrectie"},
+      "debug_snapshot": {"name": "Maak debug-snapshot (laatste N uur)"}
     }
   }
 }

@@ -19,6 +19,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     DOMAIN,
+    SET_DEBUG_SNAPSHOT_HOURS,
     SET_DIRECTION_DELAY,
     SET_DISCHARGE_OFFSET,
     SET_DISCHARGE_PRICE_ABOVE,
@@ -197,6 +198,14 @@ SETTINGS = (
         native_max_value=900,
         native_step=60,
         native_unit_of_measurement="s",
+    ),
+    NexusNumberDescription(
+        key=SET_DEBUG_SNAPSHOT_HOURS,
+        translation_key=SET_DEBUG_SNAPSHOT_HOURS,
+        native_min_value=1,
+        native_max_value=336,
+        native_step=1,
+        native_unit_of_measurement="h",
     ),
     NexusNumberDescription(
         key=SET_DISCHARGE_OFFSET,

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import time
 import traceback
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
+from pathlib import Path
 
 from homeassistant.components import persistent_notification
 from homeassistant.components.recorder.statistics import (
@@ -56,6 +59,8 @@ from .const import (
     CONF_SOLAR_FORECAST,
     CONF_SOLAR_HOURLY_TODAY,
     CONF_SOLAR_HOURLY_TOMORROW,
+    DEBUG_ENTITY_PREFIXES,
+    DEBUG_HISTORY_CONF_KEYS,
     DEFAULT_BATTERY_CAPACITY_KWH,
     DEFAULT_FUSE_LIMIT_A,
     DEFAULT_SAMPLE_INTERVAL_S,
@@ -79,6 +84,7 @@ from .const import (
     ROUND_TRIP_EFFICIENCY,
     SET_CAPACITY_CORRECTION,
     SET_CONTROL_ENABLED,
+    SET_DEBUG_SNAPSHOT_HOURS,
     SET_DIRECTION_DELAY,
     SET_DISCHARGE_OFFSET,
     SET_DISCHARGE_PRICE_ABOVE,
@@ -180,6 +186,25 @@ def plan_interval_s(settings: dict) -> float:
     if not math.isfinite(interval):
         interval = DEFAULT_PLAN_INTERVAL_S
     return min(max(interval, PLAN_INTERVAL_MIN_S), PLAN_INTERVAL_MAX_S)
+
+
+def planned_power_now(plan: object, now: datetime) -> float | None:
+    """Planned power (W, + discharge / − charge) of the plan slot covering `now`."""
+    slots = plan.get("slots") if isinstance(plan, dict) else None
+    if not slots:
+        return None
+    now_ts = now.timestamp()
+    for slot in slots:
+        try:
+            start = datetime.fromisoformat(slot["forecast_start"]).timestamp()
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+        if start <= now_ts < start + 900:
+            try:
+                return float(slot.get("power_w") or 0.0)
+            except (TypeError, ValueError):
+                return None
+    return None
 MIN_MEASUREMENT_MAX_AGE_S = 120.0
 
 
@@ -207,6 +232,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         self._quarter_last_start: float | None = None
         self._quarter_next_tick: float | None = None
         self._quarter_refresh_pending = False
+        self._debug_snapshot_running = False
         self._planner_startup_ready = False
         self._quarter_status = "unavailable"
         self.settings: dict[str, float | bool] = self._initial_settings()
@@ -1187,6 +1213,174 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             self._demand_weather_status = "request_failed"
             _LOGGER.warning("Diagnostic demand weather request failed for %s: %s", weather_id, err)
 
+    async def async_debug_snapshot(self) -> str | None:
+        """Fetch the last N hours of recorder history and write a downloadable bundle (§10.22).
+
+        Writes ``www/nexus_controller_debug/<stamp>/`` (served at ``/local/...``) with
+        ``history_raw.json`` / ``forecast_now.json`` / ``states.json`` in the trace format
+        used by ``sim/planner_replay.py`` and ``sim/plan_interval_replay.py``, plus a
+        per-quarter ``quarters.csv`` and a README. Raises a persistent notification with
+        the download link. Returns the stamp, or None when the history fetch failed.
+        """
+        from homeassistant.components.recorder.history import get_significant_states
+
+        hours = float(self.settings.get(SET_DEBUG_SNAPSHOT_HOURS, 48) or 48)
+        hours = min(max(hours, 1.0), 336.0)
+        self._debug_snapshot_running = True
+        try:
+            now = dt_util.utcnow()
+            start = now - timedelta(hours=hours)
+            entity_ids = {
+                eid
+                for key in DEBUG_HISTORY_CONF_KEYS
+                if (eid := self.configured_entity_id(key))
+            }
+            entity_ids.update(
+                eid
+                for eid in self.hass.states.async_entity_ids()
+                if eid.startswith(DEBUG_ENTITY_PREFIXES)
+            )
+            series: dict[str, list] = {}
+            try:
+                instance = get_instance(self.hass)
+                states = await instance.async_add_executor_job(
+                    partial(
+                        get_significant_states,
+                        self.hass,
+                        start,
+                        now,
+                        entity_ids,
+                        None,
+                        True,
+                        True,
+                    )
+                )
+                for eid, state_list in states.items():
+                    series[eid] = [[s.last_updated.isoformat(), s.state] for s in state_list]
+            except Exception as err:
+                _LOGGER.warning("Debug snapshot: history fetch failed: %s", err)
+                series = {}
+    
+            # Current states (live attributes included — the recorder strips those from history).
+            current: dict[str, dict] = {}
+            for eid in sorted(entity_ids):
+                state = self.hass.states.get(eid)
+                if state is not None:
+                    current[eid] = {"state": state.state, "attributes": dict(state.attributes)}
+            # Price forecast attribute (from the configured forecast/price entity, or the
+            # longest 'forecast' attribute found on any entity).
+            forecast = None
+            for key in (CONF_PRICE_FORECAST, CONF_ELECTRICITY_PRICE):
+                eid = self.configured_entity_id(key)
+                state = self.hass.states.get(eid) if eid else None
+                attr = state.attributes.get("forecast") if state is not None else None
+                if isinstance(attr, list) and (forecast is None or len(attr) > len(forecast)):
+                    forecast = attr
+            if forecast is None:
+                for eid in self.hass.states.async_entity_ids():
+                    state = self.hass.states.get(eid)
+                    attr = state.attributes.get("forecast") if state is not None else None
+                    if isinstance(attr, list) and (forecast is None or len(attr) > len(forecast)):
+                        forecast = attr
+    
+            plan = getattr(self, "experimental_quarter_plan", {})
+            states_doc = dict(current)
+            states_doc["settings"] = {
+                eid: entry["state"]
+                for eid, entry in current.items()
+                if eid.startswith(DEBUG_ENTITY_PREFIXES[1:])
+            }
+            states_doc["plan_meta"] = (
+                {k: v for k, v in plan.items() if k != "slots"} if isinstance(plan, dict) else {}
+            )
+    
+            # Per-quarter CSV for quick graphing in a spreadsheet.
+            def _series(eid: str | None) -> list:
+                return series.get(eid or "", [])
+    
+            def _last_before(rows: list, t: datetime) -> str | None:
+                value = None
+                for ts, state in rows:
+                    if datetime.fromisoformat(ts) > t:
+                        break
+                    value = state
+                return value
+    
+            def _mean(rows: list, q0: datetime, q1: datetime) -> float | None:
+                pts = [
+                    (datetime.fromisoformat(ts), float(s))
+                    for ts, s in rows
+                    if q0 <= datetime.fromisoformat(ts) < q1
+                ]
+                pts = [p for p in pts if math.isfinite(p[1])]
+                return sum(p[1] for p in pts) / len(pts) if pts else None
+
+            def _batt_avg(rows: list, q0: datetime, q1: datetime) -> str:
+                value = _mean(rows, q0, q1)
+                return f"{value:.1f}" if value is not None else ""
+    
+            price_eid = self.configured_entity_id(CONF_ELECTRICITY_PRICE)
+            soc_eid = self.configured_entity_id(CONF_BATTERY_SOC)
+            batt_eid = self.configured_entity_id(CONF_BATTERY_POWER)
+            ctrl_power_eid = next(
+                (eid for eid in entity_ids if "sturing_vermogen" in eid), None
+            )
+            ctrl_mode_eid = next((eid for eid in entity_ids if "sturing_modus" in eid), None)
+            csv_lines = ["quarter_start,price,soc,battery_w_avg,control_mode,control_power"]
+            q = start.replace(minute=start.minute - start.minute % 15, second=0, microsecond=0)
+            while q < now:
+                q1 = q + timedelta(minutes=15)
+                row = [
+                    q.isoformat(),
+                    _last_before(_series(price_eid), q1) or "",
+                    _last_before(_series(soc_eid), q1) or "",
+                    _batt_avg(_series(batt_eid), q, q1),
+                    _last_before(_series(ctrl_mode_eid), q1) or "",
+                    _last_before(_series(ctrl_power_eid), q1) or "",
+                ]
+                csv_lines.append(",".join(row))
+                q = q1
+    
+            stamp = now.strftime("%Y%m%d_%H%M%S")
+            base = Path(self.hass.config.path("www", "nexus_controller_debug", stamp))
+    
+            def _write() -> None:
+                base.mkdir(parents=True, exist_ok=True)
+                (base / "history_raw.json").write_text(
+                    json.dumps(
+                        {"start": start.isoformat(), "now": now.isoformat(), "series": series}
+                    )
+                )
+                (base / "forecast_now.json").write_text(json.dumps({"forecast": forecast}))
+                (base / "states.json").write_text(json.dumps(states_doc))
+                (base / "quarters.csv").write_text("\n".join(csv_lines) + "\n")
+                replay_cmd = (
+                    "python sim/plan_interval_replay.py --trace <this dir> "
+                    "--hours 48 --intervals 300 600 900"
+                )
+                (base / "README.txt").write_text(
+                    "Nexus Controller debug snapshot\n"
+                    f"window: {start.isoformat()} .. {now.isoformat()} ({hours:.0f} h)\n\n"
+                    "history_raw.json / forecast_now.json / states.json are a trace dir:\n"
+                    "  python sim/planner_replay.py --trace <this dir> --hours 48\n"
+                    f"  {replay_cmd}\n"
+                    "quarters.csv: per-quarter price, SOC, avg battery W, control.\n"
+                )
+    
+            await self.hass.async_add_executor_job(_write)
+            link = f"/local/nexus_controller_debug/{stamp}/"
+            persistent_notification.async_create(
+                self.hass,
+                f"Debug-snapshot van de afgelopen {hours:.0f} uur staat in [{link}]({link}) "
+                "(history_raw.json, forecast_now.json, states.json, quarters.csv).",
+                title="Nexus Controller debug-snapshot",
+                notification_id=f"{DOMAIN}_debug_snapshot_{stamp}",
+            )
+            _LOGGER.info("Debug snapshot written to %s (%d entities)", base, len(series))
+            return stamp
+        finally:
+            self._debug_snapshot_running = False
+
     def _schedule_experimental_quarter_plan(
         self,
         data: dict[str, float | str | None],
@@ -1198,6 +1392,9 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         plan = getattr(self, "experimental_quarter_plan", None)
         data["planned_profit"] = (
             plan.get("estimated_profit_eur") if isinstance(plan, dict) else None
+        )
+        data["planned_power_now"] = planned_power_now(
+            getattr(self, "experimental_quarter_plan", {}), now
         )
         if not getattr(self, "_planner_startup_ready", True):
             return
@@ -1275,6 +1472,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         """Publish an offline grid-cycle estimate, independent of battery control."""
         data["experimental_quarter_plan"] = "unavailable"
         data["planned_profit"] = None
+        data["planned_power_now"] = None
         forecast = forecast_quarters_with_current(self.price_forecast, now)
         soc = data.get(CONF_BATTERY_SOC)
         minimum_soc = float(self.settings[SET_MIN_DISCHARGE_SOC])
@@ -1575,6 +1773,9 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                 self._slot_soc_track = {"start": start_ts, "soc_start": float(soc)}
         data["experimental_quarter_plan"] = "experimental"
         data["planned_profit"] = self.experimental_quarter_plan.get("estimated_profit_eur")
+        data["planned_power_now"] = planned_power_now(
+            getattr(self, "experimental_quarter_plan", {}), now
+        )
 
     def _planner_solar_source(self) -> str:
         """Which solar forecast feeds the planner: 'ml', 'internal' or 'none'."""
