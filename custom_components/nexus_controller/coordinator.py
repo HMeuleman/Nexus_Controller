@@ -188,6 +188,13 @@ def plan_interval_s(settings: dict) -> float:
     return min(max(interval, PLAN_INTERVAL_MIN_S), PLAN_INTERVAL_MAX_S)
 
 
+def _json_default(obj: object) -> str:
+    """JSON fallback for debug bundles: datetimes (e.g. in forecast attributes) as ISO."""
+    if isinstance(obj, datetime):
+        return obj.isoformat()
+    return str(obj)
+
+
 def planned_power_now(plan: object, now: datetime) -> float | None:
     """Planned power (W, + discharge / − charge) of the plan slot covering `now`."""
     slots = plan.get("slots") if isinstance(plan, dict) else None
@@ -1348,11 +1355,14 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                 base.mkdir(parents=True, exist_ok=True)
                 (base / "history_raw.json").write_text(
                     json.dumps(
-                        {"start": start.isoformat(), "now": now.isoformat(), "series": series}
+                        {"start": start.isoformat(), "now": now.isoformat(), "series": series},
+                        default=_json_default,
                     )
                 )
-                (base / "forecast_now.json").write_text(json.dumps({"forecast": forecast}))
-                (base / "states.json").write_text(json.dumps(states_doc))
+                (base / "forecast_now.json").write_text(
+                    json.dumps({"forecast": forecast}, default=_json_default)
+                )
+                (base / "states.json").write_text(json.dumps(states_doc, default=_json_default))
                 (base / "quarters.csv").write_text("\n".join(csv_lines) + "\n")
                 replay_cmd = (
                     "python sim/plan_interval_replay.py --trace <this dir> "
@@ -1378,6 +1388,16 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             )
             _LOGGER.info("Debug snapshot written to %s (%d entities)", base, len(series))
             return stamp
+        except Exception:
+            # Never let a snapshot failure surface as a websocket service error.
+            _LOGGER.exception("Debug snapshot failed")
+            persistent_notification.async_create(
+                self.hass,
+                "Debug-snapshot mislukt — zie de Home Assistant log voor de fout.",
+                title="Nexus Controller debug-snapshot",
+                notification_id=f"{DOMAIN}_debug_snapshot_failed_{dt_util.utcnow().timestamp()}",
+            )
+            return None
         finally:
             self._debug_snapshot_running = False
 

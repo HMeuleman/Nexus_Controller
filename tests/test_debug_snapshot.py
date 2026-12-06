@@ -187,6 +187,74 @@ def test_debug_snapshot_writes_bundle_and_notifies(tmp_path, monkeypatch):
     assert f"/local/nexus_controller_debug/{stamp}/" in notifications[0]["message"]
 
 
+def test_debug_snapshot_serializes_datetime_attributes(tmp_path, monkeypatch):
+    """Regression: the Zonneplan forecast attribute contains datetime objects
+    (start_date) — the bundle must still be written (json default=ISO)."""
+    hass, entities, notifications = _snapshot_hass(tmp_path, monkeypatch)
+    forecast_eid = "sensor.zonneplan_current_electricity_tariff"
+    entities[forecast_eid] = State(
+        forecast_eid,
+        "0.42",
+        attributes={
+            "forecast": [
+                {
+                    "start_date": datetime(2026, 12, 4, 8, 0, tzinfo=UTC),
+                    "datetime": "2026-12-04T07:00:00+00:00",
+                    "electricity_price": 42000000,
+                }
+            ]
+        },
+    )
+    coordinator = SimpleNamespace(
+        hass=hass,
+        entry=SimpleNamespace(
+            options={
+                CONF_ELECTRICITY_PRICE: "sensor.nexus_controller_elektriciteitsprijs",
+                "price_forecast_entity": forecast_eid,
+            },
+            data={},
+        ),
+        settings={SET_DEBUG_SNAPSHOT_HOURS: 48},
+        experimental_quarter_plan={},
+        _debug_snapshot_running=False,
+    )
+    coordinator.configured_entity_id = (
+        lambda key: coordinator.entry.options.get(key, coordinator.entry.data.get(key))
+    )
+
+    stamp = asyncio.run(NexusCoordinator.async_debug_snapshot(coordinator))
+    assert stamp is not None
+    forecast_doc = json.loads(
+        (tmp_path / "www" / "nexus_controller_debug" / stamp / "forecast_now.json").read_text()
+    )
+    assert forecast_doc["forecast"][0]["start_date"] == "2026-12-04T08:00:00+00:00"
+
+
+def test_debug_snapshot_failure_notifies_instead_of_raising(tmp_path, monkeypatch):
+    """A failure while writing must not surface as a service/websocket error."""
+    hass, entities, notifications = _snapshot_hass(tmp_path, monkeypatch)
+
+    def bad_path(*parts):
+        raise RuntimeError("disk full")
+
+    hass.config = SimpleNamespace(path=bad_path)
+    coordinator = SimpleNamespace(
+        hass=hass,
+        entry=SimpleNamespace(options={}, data={}),
+        settings={SET_DEBUG_SNAPSHOT_HOURS: 48},
+        experimental_quarter_plan={},
+        _debug_snapshot_running=False,
+    )
+    coordinator.configured_entity_id = (
+        lambda key: coordinator.entry.options.get(key, coordinator.entry.data.get(key))
+    )
+
+    stamp = asyncio.run(NexusCoordinator.async_debug_snapshot(coordinator))
+    assert stamp is None
+    assert coordinator._debug_snapshot_running is False
+    assert any("mislukt" in n["message"] for n in notifications)
+
+
 def test_debug_snapshot_switch_triggers_coordinator():
     coordinator = SimpleNamespace(
         entry=SimpleNamespace(entry_id="e1"),
