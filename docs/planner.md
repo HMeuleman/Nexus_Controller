@@ -1084,3 +1084,37 @@ BMS/execution SOC gates do the fine-tuning.
 below-minimum and partial-quarter tests to the new expectations (terminal slot at max,
 SOC clamped at the goal, profit unchanged); the randomized property tests now mirror the
 terminal-slot clamp when recomputing the SOC integral.
+
+### 10.26 Front-load charging: goal-reaching charge blocks at max power for the whole block + DP tie-break for earliest placement — **IMPLEMENTED**
+
+**Why (user, after replaying the night of 2026-12-07):** from ~10 % SOC the planner should
+charge to 100 % inside the cheap window, but the observed plan charged 02:05–02:30,
+idled 02:30–04:00, then trickled 04:00–06:45 at 6.5–9.6 kW (dips to 0.5–2 kW) and only
+reached 100 % at ~07:10 (all times local). The user's rule: **prefer charging earlier over
+later**, so that if 100 % is not reached in time, a top-up can still happen later in the
+window at still-relatively-cheap prices. (The replay also showed the plan itself — not DLB —
+caused the idle gap and the trickle; a per-phase cap on L3 only reduced the actual power
+briefly at the very end, 06:05–06:20.)
+
+**Behavior (`quarter_planner.py`):**
+
+1. `boost_terminal_slots` (§10.23) now sets a **grid charge block that ends at ≥ 100 % to
+   `-max_power_w` for every slot of the block** (single-slot blocks included), not only the
+   terminal slot. The whole profitable block is therefore charged at max power as early as
+   the block starts; the running stored energy is clamped at 100 % for every boosted slot in
+   the final SOC loop (`boosted[i]`), so the published `soc_pct` stays within bounds.
+   Discharge blocks keep the §10.23 terminal-only boost; solar (NOM) charge blocks are still
+   not boosted. `profit_eur` is still computed before the boost.
+2. New DP tie-break (§10.26): among cycles with (near-)equal profit the DP prefers charge
+   blocks that **start earlier and are shorter** (higher power):
+   `profit += 1e-9 * (2*count - buy_start - buy_count)`. The bonus is orders of magnitude
+   below any real profit difference, so it only breaks ties — the min-profit gate still uses
+   the real gain, and a genuinely cheaper later window still wins. The peak-first strategy
+   is unchanged; on equal profit the DP (now front-loaded) wins over peak because the peak
+   comparison keeps its 1e-9 threshold.
+
+**Tests:** `test_goal_charge_block_runs_whole_block_at_max_power` (whole goal block at
+−10 kW, SOC clamps at 100 %, later idle stretch stays idle),
+`test_frontload_tiebreak_prefers_earliest_shortest_charge_block` (flat prices → earliest,
+shortest block), `test_frontload_tiebreak_does_not_override_real_price_difference`
+(cheaper later window still wins).

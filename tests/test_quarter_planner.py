@@ -3658,6 +3658,70 @@ def test_non_terminal_blocks_are_not_boosted():
     assert result.soc_pct[-1] == pytest.approx(87.5)
 
 
+def test_goal_charge_block_runs_whole_block_at_max_power():
+    """§10.26: a grid charge block ending at 100 % runs at max power for every
+    slot of the block (not only the terminal one), and the SOC series clamps at
+    100 %; the idle stretch after the block stays idle."""
+    result = plan_quarters(
+        [0.05] * 8 + [0.50] * 4,
+        capacity_kwh=10.0,
+        initial_soc_pct=10.0,
+        min_soc_pct=10.0,
+        max_power_w=10_000.0,
+        efficiency=1.0,
+        min_profit_eur_per_kwh=0.10,
+        export_tax_eur_per_kwh=0.0,
+    )
+
+    charge_indices = [i for i, p in enumerate(result.power_w) if p < 0]
+    assert charge_indices == [0, 1, 2, 3]
+    assert all(result.power_w[i] == pytest.approx(-10_000.0) for i in charge_indices)
+    assert all(result.power_w[i] == 0.0 for i in range(4, 8))
+    assert max(result.soc_pct) == pytest.approx(100.0)
+    assert result.soc_pct[3] == pytest.approx(100.0)
+
+
+def test_frontload_tiebreak_prefers_earliest_shortest_charge_block():
+    """§10.26: with equal prices the charge block is placed at the earliest
+    slots and kept as short as possible (highest power), leaving the later part
+    of the cheap window free as top-up buffer."""
+    result = plan_quarters(
+        [0.40] * 16 + [0.90] * 4,
+        capacity_kwh=10.0,
+        initial_soc_pct=10.0,
+        min_soc_pct=10.0,
+        max_power_w=10_000.0,
+        efficiency=1.0,
+        min_profit_eur_per_kwh=0.08,
+        export_tax_eur_per_kwh=0.0,
+    )
+
+    charge_indices = [i for i, p in enumerate(result.power_w) if p < 0]
+    # 9 kWh to fill, the 4 peak slots absorb 10 kWh -> 4 charge slots are enough.
+    assert charge_indices == [0, 1, 2, 3]
+    assert all(result.power_w[i] == pytest.approx(-10_000.0) for i in charge_indices)
+    assert all(result.power_w[i] == 0.0 for i in range(4, 16))
+
+
+def test_frontload_tiebreak_does_not_override_real_price_difference():
+    """§10.26: the front-load bonus only breaks ties; a genuinely cheaper later
+    window still wins over an earlier expensive one."""
+    result = plan_quarters(
+        [0.10] * 4 + [0.05] * 4 + [0.50] * 4,
+        capacity_kwh=10.0,
+        initial_soc_pct=10.0,
+        min_soc_pct=10.0,
+        max_power_w=10_000.0,
+        efficiency=1.0,
+        min_profit_eur_per_kwh=0.08,
+        export_tax_eur_per_kwh=0.0,
+    )
+
+    charge_indices = [i for i, p in enumerate(result.power_w) if p < 0]
+    assert charge_indices, "expected a charge block"
+    assert min(charge_indices) >= 4  # cheap window at slots 4..7, not the front
+
+
 def test_plan_prices_use_per_slot_demand_forecast_not_the_constant_fallback():
     """§10.8: prices follow house_forecast_w; house_load_w only fills unknown slots."""
     base = dict(

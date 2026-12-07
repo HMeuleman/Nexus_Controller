@@ -296,6 +296,13 @@ def plan_quarters(
 
     count = len(prices)
     input_per_slot = max_power_w / 4000
+    # §10.26: front-load tie-break. Among cycles with (near-)equal profit the DP
+    # prefers charge blocks that start earlier and are shorter (higher power), so
+    # a profitable window is charged at max power as early as possible and any
+    # shortfall can still be topped up later in the window at still-acceptable
+    # prices. The bonus is orders of magnitude below any real profit difference,
+    # so it only breaks ties; the min-profit gate still uses the real gain.
+    frontload_eur_per_slot = 1e-9
     if not count:
         return QuarterPlan((0.0,) * count, (initial_soc_pct,) * count, 0.0)
     deficit = capacity_kwh * max(0.0, min_soc_pct - initial_soc_pct) / 100
@@ -633,7 +640,12 @@ def plan_quarters(
                                     - purchase_price(buy_start, buy_end, charge_w) * bought
                                 )
                                 if gain / sold + 1e-12 >= min_profit_eur_per_kwh:
-                                    profit = best[previous_state][buy_start] + gain
+                                    profit = (
+                                        best[previous_state][buy_start]
+                                        + gain
+                                        + frontload_eur_per_slot
+                                        * (2 * count - buy_start - buy_count)
+                                    )
                                     if profit > best[state][end] + 1e-12:
                                         best[state][end] = profit
                                         choices[state][end] = (
@@ -674,7 +686,11 @@ def plan_quarters(
                             )
                             if solar_gain / solar_sold + 1e-12 < min_profit_eur_per_kwh:
                                 continue
-                            solar_profit = best[previous_state][buy_start] + solar_gain
+                            solar_profit = (
+                                best[previous_state][buy_start]
+                                + solar_gain
+                                + frontload_eur_per_slot * (2 * count - buy_start - buy_count)
+                            )
                             if solar_profit > best[state][end] + 1e-12:
                                 best[state][end] = solar_profit
                                 choices[state][end] = (
@@ -1017,16 +1033,19 @@ def plan_quarters(
     boosted: dict[int, float] = {}
 
     def boost_terminal_slots() -> None:
-        """Run the last slot of a block that reaches its SOC target at max power.
+        """Run goal-reaching blocks at max power.
 
-        docs/planner.md §10.7/§10.23: a grid charge block ending at 100 % or a
-        discharge block ending at min SOC gets its final slot set to the maximum
-        power outright (capped by the sale limit for discharge below the export
-        reserve). This also applies to single-slot blocks. No energy is moved
-        from the earlier slots of the block — the hardware cutoff (BMS / the
-        execution-time SOC gates) does the fine-tuning, so commanding max power
-        is the best guarantee of actually reaching the goal; the running stored
-        energy is clamped to the goal at the boosted slot (boosted[end]).
+        docs/planner.md §10.7/§10.23/§10.26: a discharge block ending at min SOC
+        gets its final slot set to the maximum power outright (capped by the
+        sale limit for discharge below the export reserve). A grid charge block
+        ending at 100 % gets its *whole* block set to max power (§10.26): the
+        profitable window is then charged as early and as fast as possible, so
+        a shortfall (phase limits, BMS cutoff) can still be topped up later in
+        the window at still-acceptable prices. This also applies to single-slot
+        blocks. No energy is moved from other blocks — the hardware cutoff (BMS
+        / the execution-time SOC gates) does the fine-tuning, so commanding max
+        power is the best guarantee of actually reaching the goal; the running
+        stored energy is clamped to the goal at every boosted slot (boosted[i]).
         """
 
         before = []
@@ -1054,8 +1073,12 @@ def plan_quarters(
                 end += 1
             target = None
             if powers[index] < 0 and charge_sources[index] == "grid" and after[end] >= 100 - 1e-6:
-                target = -max_power_w
-                boosted[end] = 100.0
+                # §10.26: the whole goal-reaching charge block runs at max power,
+                # not only its terminal slot; the running stored energy is clamped
+                # at 100 % for every slot of the block in the final loop below.
+                for slot in range(index, end + 1):
+                    powers[slot] = -max_power_w
+                    boosted[slot] = 100.0
             elif powers[index] > 0 and after[end] <= min_soc_pct + 1e-6:
                 boosted[end] = min_soc_pct
                 soc_at_end = before[end]
@@ -1092,7 +1115,7 @@ def plan_quarters(
         elif power > 0:
             effective = inverter_efficiency(power) if use_power_efficiency else efficiency
             stored_kwh -= power / effective * duration / 1000
-        # §10.23: a boosted terminal slot commands max power, so the running stored
+        # §10.23/§10.26: a boosted slot commands max power, so the running stored
         # energy can overshoot the goal; clamp it there. Other slots (including an
         # initial SOC below min_soc) are untouched.
         if index in boosted:
