@@ -1003,7 +1003,34 @@ stripped), so two complementary pieces:
    and a README. A persistent notification (fixed id, updated in place) carries a
    **direct download link to the tgz**: `/local/nexus_controller_debug/nexus_controller_debug.tgz`
    (§10.24: HA serves files under `/config/www` but does not list directories, so the link
-   points at the file itself).
+   points at the file itself). §10.25: the notification link is an **absolute URL to a
+   token-gated download view** — see §10.25.
+
+### 10.25 Clickable absolute download link via a token-gated API view — **IMPLEMENTED**
+
+**Why (user feedback):** the tgz downloads fine with a plain GET (verified against the live
+server: `200`, `application/gzip`, valid tar.gz), but the markdown link in the persistent
+notification did not work for the user — HA frontends do not reliably make *relative* links
+in notifications clickable, and `/local/...` may require an authenticated session on other
+installs.
+
+**Behavior:**
+
+1. New `HomeAssistantView` `NexusDebugSnapshotView` (`debug_view.py`), registered per config
+   entry in `__init__.py`: `GET /api/nexus_controller/debug_snapshot?token=<token>` with
+   `requires_auth = False`, serving `www/nexus_controller_debug/nexus_controller_debug.tgz`
+   as an attachment. The token is a fresh `secrets.token_hex(16)` per snapshot (stored on
+   the coordinator as `_debug_snapshot_token`, compared with `hmac.compare_digest`); a
+   wrong/missing token or a missing file returns 404, and each new snapshot invalidates the
+   previous link.
+2. The notification message now contains the **absolute** URL
+   `<external-or-internal-url>/api/nexus_controller/debug_snapshot?token=...`
+   (`get_url(hass, prefer_external=True)` with fallback), so it is clickable from any client
+   and downloads the tgz directly. The `/local/...` copy remains on disk for the frontend.
+
+**Tests:** `test_debug_snapshot_download_view_is_token_gated` (404 without/with wrong
+token, 200 + attachment headers with the right token), notification-link assertions updated
+to the API URL.
 
 **Tests:** `tests/test_debug_snapshot.py` — `planned_power_now` published with the plan and
 `None` without; snapshot writes all files (history series, settings, plan_meta, CSV,

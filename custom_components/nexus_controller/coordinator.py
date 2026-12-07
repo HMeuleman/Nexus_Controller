@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import math
+import secrets
 import tarfile
 import time
 import traceback
@@ -29,6 +30,7 @@ from homeassistant.helpers.event import (
     async_track_state_change_event,
     async_track_state_report_event,
 )
+from homeassistant.helpers.network import get_url
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
@@ -241,6 +243,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         self._quarter_next_tick: float | None = None
         self._quarter_refresh_pending = False
         self._debug_snapshot_running = False
+        self._debug_snapshot_token: str | None = None
         self._planner_startup_ready = False
         self._quarter_status = "unavailable"
         self.settings: dict[str, float | bool] = self._initial_settings()
@@ -1358,7 +1361,17 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             base = Path(self.hass.config.path("www", "nexus_controller_debug"))
             latest = base / "latest"
             tgz_path = base / "nexus_controller_debug.tgz"
-            link = "/local/nexus_controller_debug/nexus_controller_debug.tgz"
+            # Per-snapshot random token for the unauthenticated download view (§10.25);
+            # rotated on every snapshot, so the previous link stops working.
+            self._debug_snapshot_token = secrets.token_hex(16)
+            try:
+                base_url = get_url(self.hass, prefer_external=True)
+            except Exception:
+                base_url = ""
+            link = (
+                f"{base_url}/api/nexus_controller/debug_snapshot"
+                f"?token={self._debug_snapshot_token}"
+            )
 
             def _write() -> None:
                 latest.mkdir(parents=True, exist_ok=True)
@@ -1393,9 +1406,9 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             await self.hass.async_add_executor_job(_write)
             persistent_notification.async_create(
                 self.hass,
-                f"Debug-snapshot van de afgelopen {hours:.0f} uur: [{link}]({link}) "
-                "(één tgz met history_raw.json, forecast_now.json, states.json, "
-                "quarters.csv, README.txt — klik om direct te downloaden).",
+                f"Debug-snapshot van de afgelopen {hours:.0f} uur (één tgz met "
+                "history_raw.json, forecast_now.json, states.json, quarters.csv, "
+                f"README.txt): [{link}]({link}) — klik om direct te downloaden.",
                 title="Nexus Controller debug-snapshot",
                 notification_id=f"{DOMAIN}_debug_snapshot",
             )

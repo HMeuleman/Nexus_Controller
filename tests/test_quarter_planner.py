@@ -2762,7 +2762,9 @@ def test_integration_starts_planning_after_entity_setup(monkeypatch):
     )
     monkeypatch.setattr(integration_module, "NexusCoordinator", lambda hass, entry: coordinator)
     hass = SimpleNamespace(
-        data={}, config_entries=SimpleNamespace(async_forward_entry_setups=forward)
+        data={},
+        config_entries=SimpleNamespace(async_forward_entry_setups=forward),
+        http=SimpleNamespace(register_view=lambda view: None),
     )
     entry = SimpleNamespace(
         entry_id="test", async_on_unload=MagicMock(), add_update_listener=MagicMock()

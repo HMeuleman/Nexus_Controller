@@ -167,8 +167,9 @@ def test_debug_snapshot_writes_bundle_and_notifies(tmp_path, monkeypatch):
     )
 
     link = asyncio.run(NexusCoordinator.async_debug_snapshot(coordinator))
-    assert link == "/local/nexus_controller_debug/nexus_controller_debug.tgz"
+    assert link is not None and link.startswith("/api/nexus_controller/debug_snapshot?token=")
     assert coordinator._debug_snapshot_running is False
+    assert coordinator._debug_snapshot_token in link
 
     base = tmp_path / "www" / "nexus_controller_debug"
     latest = base / "latest"
@@ -194,6 +195,8 @@ def test_debug_snapshot_writes_bundle_and_notifies(tmp_path, monkeypatch):
     assert len(notifications) == 1
     assert notifications[0]["id"] == "nexus_controller_debug_snapshot"
     assert link in notifications[0]["message"]
+    # The link is the token-gated download view, not the /local path.
+    assert "/api/nexus_controller/debug_snapshot?token=" in notifications[0]["message"]
 
 
 def test_debug_snapshot_serializes_datetime_attributes(tmp_path, monkeypatch):
@@ -232,7 +235,7 @@ def test_debug_snapshot_serializes_datetime_attributes(tmp_path, monkeypatch):
     )
 
     link = asyncio.run(NexusCoordinator.async_debug_snapshot(coordinator))
-    assert link == "/local/nexus_controller_debug/nexus_controller_debug.tgz"
+    assert link is not None and link.startswith("/api/nexus_controller/debug_snapshot?token=")
     forecast_doc = json.loads(
         (tmp_path / "www" / "nexus_controller_debug" / "latest" / "forecast_now.json").read_text()
     )
@@ -278,3 +281,40 @@ def test_debug_snapshot_switch_triggers_coordinator():
     asyncio.run(switch.async_turn_on())
     coordinator.async_debug_snapshot.assert_awaited_once()
     asyncio.run(switch.async_turn_off())
+
+
+def test_debug_snapshot_download_view_is_token_gated(tmp_path, monkeypatch):
+    """§10.25: GET /api/nexus_controller/debug_snapshot serves the tgz only with the
+    per-snapshot token; wrong/missing token -> 404."""
+    from aiohttp import web
+
+    from custom_components.nexus_controller.debug_view import NexusDebugSnapshotView
+
+    hass, entities, notifications = _snapshot_hass(tmp_path, monkeypatch)
+    coordinator = SimpleNamespace(
+        hass=hass,
+        entry=SimpleNamespace(options={}, data={}),
+        settings={SET_DEBUG_SNAPSHOT_HOURS: 48},
+        experimental_quarter_plan={},
+        _debug_snapshot_running=False,
+        _debug_snapshot_token=None,
+    )
+    coordinator.configured_entity_id = (
+        lambda key: coordinator.entry.options.get(key, coordinator.entry.data.get(key))
+    )
+    link = asyncio.run(NexusCoordinator.async_debug_snapshot(coordinator))
+    token = link.rsplit("token=", 1)[1]
+
+    view = NexusDebugSnapshotView(hass, coordinator)
+
+    async def call(query: str) -> web.StreamResponse:
+        request = SimpleNamespace(query={"token": query} if query else {})
+        return await view.get(request)
+
+    assert asyncio.run(call("")).status == 404
+    assert asyncio.run(call("wrong")).status == 404
+    response = asyncio.run(call(token))
+    assert response.status == 200
+    assert response.headers["Content-Disposition"].endswith('filename="nexus_controller_debug.tgz"')
+    # The served file is the valid tgz written by the snapshot (checked above).
+    assert (tmp_path / "www" / "nexus_controller_debug" / "nexus_controller_debug.tgz").is_file()
