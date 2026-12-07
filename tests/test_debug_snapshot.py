@@ -166,25 +166,34 @@ def test_debug_snapshot_writes_bundle_and_notifies(tmp_path, monkeypatch):
         lambda key: coordinator.entry.options.get(key, coordinator.entry.data.get(key))
     )
 
-    stamp = asyncio.run(NexusCoordinator.async_debug_snapshot(coordinator))
-    assert stamp is not None
+    link = asyncio.run(NexusCoordinator.async_debug_snapshot(coordinator))
+    assert link == "/local/nexus_controller_debug/nexus_controller_debug.tgz"
     assert coordinator._debug_snapshot_running is False
 
-    base = tmp_path / "www" / "nexus_controller_debug" / stamp
-    history = json.loads((base / "history_raw.json").read_text())
+    base = tmp_path / "www" / "nexus_controller_debug"
+    latest = base / "latest"
+    history = json.loads((latest / "history_raw.json").read_text())
     assert history["series"]["sensor.nexus_controller_elektriciteitsprijs"][1][1] == "0.95"
-    states = json.loads((base / "states.json").read_text())
+    states = json.loads((latest / "states.json").read_text())
     assert states["settings"][
         "number.kelder_nexus_controller_minimaal_gewenste_winst_per_kwh"
     ] == "0.08"
     assert states["plan_meta"]["estimated_profit_eur"] == 1.23
-    assert (base / "forecast_now.json").exists()
-    csv_text = (base / "quarters.csv").read_text()
+    assert (latest / "forecast_now.json").exists()
+    csv_text = (latest / "quarters.csv").read_text()
     assert csv_text.startswith("quarter_start,price,soc,battery_w_avg,control_mode,control_power")
     assert "0.95" in csv_text
-    assert (base / "README.txt").exists()
+    assert (latest / "README.txt").exists()
+    # One fixed-name tgz containing all bundle files.
+    import tarfile
+
+    with tarfile.open(base / "nexus_controller_debug.tgz") as tar:
+        names = tar.getnames()
+    assert sorted(names) == ["README.txt", "forecast_now.json", "history_raw.json",
+                            "quarters.csv", "states.json"]
     assert len(notifications) == 1
-    assert f"/local/nexus_controller_debug/{stamp}/" in notifications[0]["message"]
+    assert notifications[0]["id"] == "nexus_controller_debug_snapshot"
+    assert link in notifications[0]["message"]
 
 
 def test_debug_snapshot_serializes_datetime_attributes(tmp_path, monkeypatch):
@@ -222,10 +231,10 @@ def test_debug_snapshot_serializes_datetime_attributes(tmp_path, monkeypatch):
         lambda key: coordinator.entry.options.get(key, coordinator.entry.data.get(key))
     )
 
-    stamp = asyncio.run(NexusCoordinator.async_debug_snapshot(coordinator))
-    assert stamp is not None
+    link = asyncio.run(NexusCoordinator.async_debug_snapshot(coordinator))
+    assert link == "/local/nexus_controller_debug/nexus_controller_debug.tgz"
     forecast_doc = json.loads(
-        (tmp_path / "www" / "nexus_controller_debug" / stamp / "forecast_now.json").read_text()
+        (tmp_path / "www" / "nexus_controller_debug" / "latest" / "forecast_now.json").read_text()
     )
     assert forecast_doc["forecast"][0]["start_date"] == "2026-12-04T08:00:00+00:00"
 
@@ -249,8 +258,8 @@ def test_debug_snapshot_failure_notifies_instead_of_raising(tmp_path, monkeypatc
         lambda key: coordinator.entry.options.get(key, coordinator.entry.data.get(key))
     )
 
-    stamp = asyncio.run(NexusCoordinator.async_debug_snapshot(coordinator))
-    assert stamp is None
+    result = asyncio.run(NexusCoordinator.async_debug_snapshot(coordinator))
+    assert result is None
     assert coordinator._debug_snapshot_running is False
     assert any("mislukt" in n["message"] for n in notifications)
 

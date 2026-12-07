@@ -995,16 +995,36 @@ stripped), so two complementary pieces:
    history (`get_significant_states`) for all configured input/actuator entities and all
    `sensor/number/switch.kelder_nexus_controller_*` entities over the window, plus current
    states (live attributes included), the price-forecast attribute, settings and plan
-   metadata, and writes `www/nexus_controller_debug/<stamp>/` (served at
-   `/local/nexus_controller_debug/<stamp>/`): `history_raw.json` + `forecast_now.json` +
-   `states.json` in the exact trace format of `sim/planner_replay.py` /
-   `sim/plan_interval_replay.py` (so the bundle can be replayed offline), a per-quarter
-   `quarters.csv`, and a README. A persistent notification carries the download link.
+   metadata, and writes **one fixed-name file**, `www/nexus_controller_debug/nexus_controller_debug.tgz`
+   (overwritten on every click, so nothing accumulates; the extracted files are also kept
+   in the fixed-name `latest/` dir next to it for direct `--trace` use). The tgz contains
+   `history_raw.json` + `forecast_now.json` + `states.json` in the exact trace format of
+   `sim/planner_replay.py` / `sim/plan_interval_replay.py`, a per-quarter `quarters.csv`,
+   and a README. A persistent notification (fixed id, updated in place) carries a
+   **direct download link to the tgz**: `/local/nexus_controller_debug/nexus_controller_debug.tgz`
+   (§10.24: HA serves files under `/config/www` but does not list directories, so the link
+   points at the file itself).
 
 **Tests:** `tests/test_debug_snapshot.py` — `planned_power_now` published with the plan and
 `None` without; snapshot writes all files (history series, settings, plan_meta, CSV,
-README) and raises the notification with the `/local/...` link; the switch triggers
-`async_debug_snapshot` and reads off again.
+README) plus the fixed-name tgz and raises the notification with the direct tgz link; the
+switch triggers `async_debug_snapshot` and reads off again.
+
+### 10.24 Debug snapshot as one fixed-name tgz with a direct download link — **IMPLEMENTED**
+
+**Why (user feedback after testing the §10.22 snapshot):** (1) one file is more convenient
+for debugging/sharing than a directory — a `.tgz` works well; (2) per-timestamp directories
+accumulate and need manual cleanup — use one fixed file name, overwritten each time; (3) HA
+serves files under `/config/www` (`/local/...`) but does not render directory listings, so
+the notification must link the **file itself**, as a complete download link.
+
+**Behavior:** `async_debug_snapshot` now writes `www/nexus_controller_debug/nexus_controller_debug.tgz`
+(tar.gz containing `history_raw.json`, `forecast_now.json`, `states.json`, `quarters.csv`,
+README.txt; the extracted copy is kept in the fixed-name `latest/` dir for direct
+`--trace` use). The persistent notification uses the fixed id `nexus_controller_debug_snapshot`
+(so repeated snapshots update one notification) and its message links directly to
+`/local/nexus_controller_debug/nexus_controller_debug.tgz`, which the browser downloads
+on click.
 
 ### 10.23 Goal-reaching terminal slots run at max power outright (no energy-preserving rebalance) — **IMPLEMENTED**
 

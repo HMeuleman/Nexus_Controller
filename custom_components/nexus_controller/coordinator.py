@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import math
+import tarfile
 import time
 import traceback
 from dataclasses import replace
@@ -1221,13 +1222,16 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             _LOGGER.warning("Diagnostic demand weather request failed for %s: %s", weather_id, err)
 
     async def async_debug_snapshot(self) -> str | None:
-        """Fetch the last N hours of recorder history and write a downloadable bundle (§10.22).
+        """Fetch the last N hours of recorder history and write one downloadable bundle (§10.22).
 
-        Writes ``www/nexus_controller_debug/<stamp>/`` (served at ``/local/...``) with
-        ``history_raw.json`` / ``forecast_now.json`` / ``states.json`` in the trace format
-        used by ``sim/planner_replay.py`` and ``sim/plan_interval_replay.py``, plus a
-        per-quarter ``quarters.csv`` and a README. Raises a persistent notification with
-        the download link. Returns the stamp, or None when the history fetch failed.
+        Writes a single fixed-name ``www/nexus_controller_debug/nexus_controller_debug.tgz``
+        (served at ``/local/nexus_controller_debug/nexus_controller_debug.tgz``, overwritten
+        on every click) containing ``history_raw.json`` / ``forecast_now.json`` /
+        ``states.json`` in the trace format used by ``sim/planner_replay.py`` and
+        ``sim/plan_interval_replay.py``, plus a per-quarter ``quarters.csv`` and a README;
+        the extracted files are also kept in ``latest/`` next to it. Raises a persistent
+        notification with a direct download link to the tgz. Returns the link, or None on
+        failure.
         """
         from homeassistant.components.recorder.history import get_significant_states
 
@@ -1348,46 +1352,55 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                 csv_lines.append(",".join(row))
                 q = q1
     
-            stamp = now.strftime("%Y%m%d_%H%M%S")
-            base = Path(self.hass.config.path("www", "nexus_controller_debug", stamp))
-    
+            # One fixed-name artifact, overwritten on every click: no per-timestamp
+            # directories to clean up. The tgz is the download; latest/ keeps the
+            # extracted files so the sim tools can use --trace directly.
+            base = Path(self.hass.config.path("www", "nexus_controller_debug"))
+            latest = base / "latest"
+            tgz_path = base / "nexus_controller_debug.tgz"
+            link = "/local/nexus_controller_debug/nexus_controller_debug.tgz"
+
             def _write() -> None:
-                base.mkdir(parents=True, exist_ok=True)
-                (base / "history_raw.json").write_text(
+                latest.mkdir(parents=True, exist_ok=True)
+                (latest / "history_raw.json").write_text(
                     json.dumps(
                         {"start": start.isoformat(), "now": now.isoformat(), "series": series},
                         default=_json_default,
                     )
                 )
-                (base / "forecast_now.json").write_text(
+                (latest / "forecast_now.json").write_text(
                     json.dumps({"forecast": forecast}, default=_json_default)
                 )
-                (base / "states.json").write_text(json.dumps(states_doc, default=_json_default))
-                (base / "quarters.csv").write_text("\n".join(csv_lines) + "\n")
+                (latest / "states.json").write_text(json.dumps(states_doc, default=_json_default))
+                (latest / "quarters.csv").write_text("\n".join(csv_lines) + "\n")
                 replay_cmd = (
                     "python sim/plan_interval_replay.py --trace <this dir> "
                     "--hours 48 --intervals 300 600 900"
                 )
-                (base / "README.txt").write_text(
+                (latest / "README.txt").write_text(
                     "Nexus Controller debug snapshot\n"
                     f"window: {start.isoformat()} .. {now.isoformat()} ({hours:.0f} h)\n\n"
-                    "history_raw.json / forecast_now.json / states.json are a trace dir:\n"
-                    "  python sim/planner_replay.py --trace <this dir> --hours 48\n"
+                    "Extract this tgz to a directory; it contains:\n"
+                    "history_raw.json / forecast_now.json / states.json (sim trace):\n"
+                    "  python sim/planner_replay.py --trace <extracted dir> --hours 48\n"
                     f"  {replay_cmd}\n"
                     "quarters.csv: per-quarter price, SOC, avg battery W, control.\n"
                 )
-    
+                with tarfile.open(tgz_path, "w:gz") as tar:
+                    for member in sorted(latest.iterdir()):
+                        tar.add(member, arcname=member.name)
+
             await self.hass.async_add_executor_job(_write)
-            link = f"/local/nexus_controller_debug/{stamp}/"
             persistent_notification.async_create(
                 self.hass,
-                f"Debug-snapshot van de afgelopen {hours:.0f} uur staat in [{link}]({link}) "
-                "(history_raw.json, forecast_now.json, states.json, quarters.csv).",
+                f"Debug-snapshot van de afgelopen {hours:.0f} uur: [{link}]({link}) "
+                "(één tgz met history_raw.json, forecast_now.json, states.json, "
+                "quarters.csv, README.txt — klik om direct te downloaden).",
                 title="Nexus Controller debug-snapshot",
-                notification_id=f"{DOMAIN}_debug_snapshot_{stamp}",
+                notification_id=f"{DOMAIN}_debug_snapshot",
             )
-            _LOGGER.info("Debug snapshot written to %s (%d entities)", base, len(series))
-            return stamp
+            _LOGGER.info("Debug snapshot written to %s (%d entities)", tgz_path, len(series))
+            return link
         except Exception:
             # Never let a snapshot failure surface as a websocket service error.
             _LOGGER.exception("Debug snapshot failed")
@@ -1395,7 +1408,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                 self.hass,
                 "Debug-snapshot mislukt — zie de Home Assistant log voor de fout.",
                 title="Nexus Controller debug-snapshot",
-                notification_id=f"{DOMAIN}_debug_snapshot_failed_{dt_util.utcnow().timestamp()}",
+                notification_id=f"{DOMAIN}_debug_snapshot_failed",
             )
             return None
         finally:
