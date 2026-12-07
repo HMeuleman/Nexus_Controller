@@ -1118,3 +1118,28 @@ briefly at the very end, 06:05–06:20.)
 `test_frontload_tiebreak_prefers_earliest_shortest_charge_block` (flat prices → earliest,
 shortest block), `test_frontload_tiebreak_does_not_override_real_price_difference`
 (cheaper later window still wins).
+
+### 10.27 Notification offers the snapshot as bare clickable/copyable absolute URLs + /local/ fallback — **IMPLEMENTED**
+
+**Why (user + community thread "Best method to offer a file for download from the UI?",
+community.home-assistant.io/t/386916):** the token-gated link in the notification was not
+downloadable from the user's client — markdown `[url](url)` links are not rendered/clickable
+everywhere (e.g. companion app notifications). The thread's accepted answer: serve the file
+from `/config/www` and link the plain `/local/...` URL, which HA's webserver serves directly.
+
+**Verified live (2026-12-07, v0.8.10):** both URLs answer 200 `application/gzip` (valid tgz,
+1.29 MB) with a plain unauthenticated GET —
+`https://www.meuleman.eu/api/nexus_controller/debug_snapshot?token=<per-snapshot>`
+(sends `Content-Disposition: attachment`) and
+`https://www.meuleman.eu/local/nexus_controller_debug/nexus_controller_debug.tgz`
+(static view, no auth needed here); a wrong token gives 404.
+
+**Behavior (`coordinator.py::async_debug_snapshot`, §10.27):** the persistent notification
+message now contains, on separate lines: a markdown link `[Debug-snapshot downloaden (tgz)](<api
+token url>)`, the bare token URL (`Link: <url>`), and the bare `/local/` file URL
+(`Of direct via /local: <url>`). Bare absolute URLs are auto-linkified by the HA frontend
+(markdown/GFM) and the companion app, and remain copyable where markdown is not rendered.
+The token still rotates per snapshot; the download view (`debug_view.py`, §10.25) is unchanged.
+
+**Tests:** `test_debug_snapshot_writes_single_tgz_and_notification` extended to assert the
+markdown link, the bare token URL and the `/local/` fallback URL are all in the message.

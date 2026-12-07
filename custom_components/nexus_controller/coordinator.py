@@ -1404,11 +1404,25 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                         tar.add(member, arcname=member.name)
 
             await self.hass.async_add_executor_job(_write)
+            # §10.27: offer the download as bare absolute URLs (auto-linkified by the
+            # frontend/app and copyable in clients that do not render markdown) next to
+            # a markdown link. Primary: the token-gated view, which sends
+            # Content-Disposition: attachment. Fallback: the plain /local/ file — the
+            # standard HA download path (HA serves /config/www at /local/...).
+            local_link = (
+                f"{base_url}/local/nexus_controller_debug/nexus_controller_debug.tgz"
+            )
+            message = (
+                f"Debug-snapshot van de afgelopen {hours:.0f} uur klaar — één tgz met "
+                "history_raw.json, forecast_now.json, states.json, quarters.csv, "
+                f"README.txt.\n"
+                f"[Debug-snapshot downloaden (tgz)]({link})\n"
+                f"Link: {link}\n"
+                f"Of direct via /local: {local_link}"
+            )
             persistent_notification.async_create(
                 self.hass,
-                f"Debug-snapshot van de afgelopen {hours:.0f} uur (één tgz met "
-                "history_raw.json, forecast_now.json, states.json, quarters.csv, "
-                f"README.txt): [{link}]({link}) — klik om direct te downloaden.",
+                message,
                 title="Nexus Controller debug-snapshot",
                 notification_id=f"{DOMAIN}_debug_snapshot",
             )

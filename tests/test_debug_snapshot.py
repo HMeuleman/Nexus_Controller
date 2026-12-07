@@ -197,6 +197,12 @@ def test_debug_snapshot_writes_bundle_and_notifies(tmp_path, monkeypatch):
     assert link in notifications[0]["message"]
     # The link is the token-gated download view, not the /local path.
     assert "/api/nexus_controller/debug_snapshot?token=" in notifications[0]["message"]
+    # §10.27: the message also carries the bare URLs (markdown link + copyable
+    # link) and the plain /local/ file as fallback download path.
+    msg = notifications[0]["message"]
+    assert f"({link})" in msg  # markdown link href
+    assert f"Link: {link}" in msg  # bare copyable URL
+    assert "/local/nexus_controller_debug/nexus_controller_debug.tgz" in msg
 
 
 def test_debug_snapshot_serializes_datetime_attributes(tmp_path, monkeypatch):
