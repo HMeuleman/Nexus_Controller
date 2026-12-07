@@ -405,12 +405,14 @@ def test_power_dependent_efficiency_drives_planned_soc():
     )
 
     charged_kwh = -result.power_w[0] / 4000 * inverter_efficiency(result.power_w[0])
-    discharged_kwh = result.power_w[1] / 4000 / inverter_efficiency(result.power_w[1])
     assert result.power_w[0] == pytest.approx(-500.0, abs=0.01)
     assert result.soc_pct[0] == pytest.approx(charged_kwh / 2.5 * 100)
+    # §10.23: the discharge block ends at min SOC (0), so its terminal slot runs at
+    # max power and the SOC series clamps at the goal; profit is computed pre-boost.
+    assert result.power_w[1] == pytest.approx(500.0)
     assert result.soc_pct[-1] == pytest.approx(0.0, abs=1e-6)
-    assert discharged_kwh == pytest.approx(charged_kwh, abs=1e-7)
-    actual_profit = result.power_w[1] / 4000 * 0.90 - (-result.power_w[0] / 4000) * 0.10
+    pre_boost_discharge_w = charged_kwh * 4000 * inverter_efficiency(500.0)
+    actual_profit = pre_boost_discharge_w / 4000 * 0.90 - (-result.power_w[0] / 4000) * 0.10
     assert result.profit_eur == pytest.approx(actual_profit)
 
 
@@ -449,8 +451,12 @@ def test_power_curve_values_solar_energy_at_its_own_efficiency():
     assert plan.charge_source[0] == "solar"
     charged_kwh = -plan.power_w[0] / 4000 * inverter_efficiency(plan.power_w[0], pv_share=1)
     assert plan.soc_pct[0] == pytest.approx(charged_kwh / 2.5 * 100)
+    # §10.23: solar charge blocks are not boosted, but the discharge block ending at
+    # min SOC runs its terminal slot at max power; the SOC clamps at the goal.
+    assert plan.power_w[1] == pytest.approx(10_000.0)
     assert plan.soc_pct[-1] == pytest.approx(0.0, abs=1e-6)
-    actual_profit = plan.power_w[1] / 4000 * (0.90 - 0.11) - (-plan.power_w[0] / 4000) * (
+    pre_boost_discharge_w = charged_kwh * 4000 * inverter_efficiency(10_000.0)
+    actual_profit = pre_boost_discharge_w / 4000 * (0.90 - 0.11) - (-plan.power_w[0] / 4000) * (
         0.50 - 0.11
     )
     assert plan.profit_eur == pytest.approx(actual_profit)
@@ -495,6 +501,12 @@ def test_randomized_plans_obey_energy_soc_and_power_limits(use_power_efficiency)
             elif use_power_efficiency and power > 0:
                 effective = inverter_efficiency(power)
             stored += (-power * effective if power < 0 else -power / effective) * duration / 1000
+            # §10.23: a boosted terminal slot commands max power, so the running stored
+            # energy is clamped at the goal (100 % / min SOC) exactly like the planner.
+            if power < 0:
+                stored = min(stored, 20.8)
+            elif power > 0:
+                stored = max(stored, 20.8 * 10.0 / 100)
             assert soc == pytest.approx(stored / 20.8 * 100)
             if source == "solar":
                 assert -power * duration / 1000 <= max(0, pv - 500 * duration / 1000) + 1e-7
@@ -530,7 +542,8 @@ def test_tax_losses_and_reserve_bound_the_plan():
 
     assert all(10 <= value <= 100 for value in result.soc_pct)
     assert result.soc_pct[-1] == pytest.approx(80.0)
-    assert result.power_w[0] == pytest.approx(-2 / 0.9 * 4000)
+    # §10.23: the charge block ends at 100 %, so its terminal slot runs at max power.
+    assert result.power_w[0] == pytest.approx(-10_000.0)
     assert result.power_w[1] == pytest.approx(2 * 0.9 * 4000)
     assert result.profit_eur == pytest.approx(1.8 * (0.60 - 0.11 - 0.20 / 0.9**2))
 
@@ -620,11 +633,11 @@ def test_planner_below_minimum_can_charge_and_discharge_without_crossing_minimum
 
     assert result.power_w[0] < 0 < result.power_w[1]
     assert result.soc_pct[0] > 10
-    assert result.soc_pct[1] >= 10
+    # §10.23: the discharge block ends at min SOC, so its terminal slot runs at max
+    # power and the SOC series clamps at min SOC.
+    assert result.power_w[1] == pytest.approx(10_000.0)
+    assert result.soc_pct[1] == pytest.approx(10.0)
     assert result.soc_pct[0] == pytest.approx(5 - result.power_w[0] / 4000 / 10 * 100)
-    assert result.soc_pct[1] == pytest.approx(
-        result.soc_pct[0] - result.power_w[1] / 4000 / 10 * 100
-    )
 
 
 def test_below_minimum_unprofitable_plan_stays_idle_at_actual_soc():
@@ -656,7 +669,9 @@ def test_below_minimum_recovery_is_only_charged_once_across_cycles():
         export_tax_eur_per_kwh=0.0,
     )
 
-    assert result.power_w == pytest.approx((-10000, 8000, -10000, 10000))
+    # §10.23: every block ends on a goal (min SOC / 100 %), so all terminal slots run
+    # at max power; the SOC series clamps at the goals.
+    assert result.power_w == pytest.approx((-10000, 10000, -10000, 10000))
     assert result.soc_pct == pytest.approx((30, 10, 35, 10))
     assert result.profit_eur == pytest.approx(3.10)
 
@@ -675,7 +690,9 @@ def test_solar_cycle_below_minimum_retains_recovery_energy():
     )
 
     assert result.charge_source[0] == "solar"
-    assert result.power_w == pytest.approx((-4000, 3600))
+    # §10.23: solar charge is not boosted; the discharge block ending at min SOC runs
+    # at max power and the SOC clamps at 10.
+    assert result.power_w == pytest.approx((-4000, 10000))
     assert result.soc_pct == pytest.approx((46, 10))
     assert result.profit_eur == pytest.approx(0.186)
 
@@ -714,6 +731,11 @@ def test_randomized_below_minimum_plans_preserve_real_soc_and_discharge_limit(us
         ):
             assert abs(power) <= 10_000 + 1e-7
             expected = previous + (-power * 0.97 if power < 0 else -power / 0.97) * duration / 208
+            # §10.23: boosted terminal slots clamp at the goal (100 % / min SOC).
+            if power < 0:
+                expected = min(expected, 100.0)
+            elif power > 0:
+                expected = max(expected, 10.0)
             assert soc == pytest.approx(expected, abs=1e-6)
             assert 0 <= soc <= 100 + 1e-7
             if power > 0:
@@ -775,7 +797,9 @@ def test_partial_initial_discharge_respects_profit_and_reserve():
     profitable = plan_quarters([0.80], **settings)
 
     assert blocked.power_w == (0.0,)
-    assert profitable.power_w == pytest.approx((800.0,))
+    # §10.23: the slot ends at min SOC (10 %), so it runs at max power; the SOC
+    # clamps at the goal and the profit is computed pre-boost.
+    assert profitable.power_w == pytest.approx((10_000.0,))
     assert profitable.soc_pct[-1] == pytest.approx(10.0)
     assert profitable.profit_eur == pytest.approx(0.10)
 
@@ -932,7 +956,9 @@ def test_partially_elapsed_quarter_limits_charging_energy():
         durations_hours=[0.125, 0.25],
     )
 
-    assert plan.power_w == pytest.approx((-10_000, 5_000))
+    # §10.23: the discharge block ends at min SOC (0), so its terminal slot runs at
+    # max power; the SOC series clamps at the goal.
+    assert plan.power_w == pytest.approx((-10_000, 10_000))
     assert plan.soc_pct == pytest.approx((50, 0))
     assert plan.profit_eur == pytest.approx(0.5)
 
@@ -983,7 +1009,9 @@ def test_solar_only_cycle_does_not_buy_unprofitable_grid_energy():
         solar_kwh=[0.25, 0.0],
     )
 
-    assert plan.power_w == pytest.approx((-1000, 1000))
+    # §10.23: solar charge stays surplus-capped; the discharge block ending at min
+    # SOC runs at max power.
+    assert plan.power_w == pytest.approx((-1000, 10_000))
     assert plan.charge_source[0] == "solar"
     assert plan.profit_eur == pytest.approx(0.0625)
 
@@ -1111,7 +1139,8 @@ def test_future_plan_uses_battery_limit_not_live_phase_limits(limits):
     assert coordinator.experimental_quarter_plan["planning_power_limit_w"] == 10000
     charge, discharge = coordinator.experimental_quarter_plan["slots"]
     assert charge["power_w"] == pytest.approx(-10000.0)
-    assert discharge["power_w"] == pytest.approx(9409.0)
+    # §10.23: the discharge block ends at min SOC, so its terminal slot is max power.
+    assert discharge["power_w"] == pytest.approx(10000.0)
     actual = current_plan_dispatch(
         charge,
         now=start,
@@ -3579,8 +3608,10 @@ def test_terminal_charge_and_discharge_slots_run_at_max_power():
     # (ends at min SOC) run at max power.
     assert result.power_w[charge_indices[-1]] == pytest.approx(-10_000.0)
     assert result.power_w[discharge_indices[-1]] == pytest.approx(10_000.0)
-    # Energy-preserving: total block energy and the SOC series are unchanged.
-    assert sum(-p for p in result.power_w if p < 0) * 0.25 / 1000 == pytest.approx(9.0)
+    # §10.23: the boost is not energy-preserving — earlier slots keep their power and
+    # the terminal slot is max, so commanded block energy exceeds the goal energy;
+    # the SOC series clamps at the goals and profit is computed pre-boost.
+    assert sum(-p for p in result.power_w if p < 0) * 0.25 / 1000 > 9.0
     assert max(result.soc_pct) == pytest.approx(100.0)
     assert min(result.soc_pct) == pytest.approx(10.0)
     assert result.profit_eur == pytest.approx(4.05)

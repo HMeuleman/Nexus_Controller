@@ -1005,3 +1005,35 @@ stripped), so two complementary pieces:
 `None` without; snapshot writes all files (history series, settings, plan_meta, CSV,
 README) and raises the notification with the `/local/...` link; the switch triggers
 `async_debug_snapshot` and reads off again.
+
+### 10.23 Goal-reaching terminal slots run at max power outright (no energy-preserving rebalance) — **IMPLEMENTED**
+
+**Why (user):** §10.7 boosted the last slot of a block ending at 100 % (charge) or min SOC
+(discharge) to max power, but *energy-preserving*: the extra energy was moved from the first
+slots of the block, and for a **single-slot** block the boost did not fire at all (`end >
+index` was required). Observed: a one-quarter discharge to 10 % planned at e.g. 800 W instead
+of 10 kW. The user's rule: if a quarter's target is 10 % after discharge or 100 % after
+charge, the power should be max — regardless of how much energy is in the battery; the
+BMS/execution SOC gates do the fine-tuning.
+
+**Behavior (`quarter_planner.py::boost_terminal_slots`):**
+
+1. The terminal slot of a goal-reaching block — grid charge block with block-end SOC ≥
+   100 − 1e-6, or any discharge block with block-end SOC ≤ min_soc + 1e-6 — is now set to
+   the target power **outright**: `-max_power_w` for charge, the sale cap for discharge
+   (`max_power_w` above the export reserve or with `export_below_reserve_ok`, else the NOM
+   gate `house − solar`, 0 when unknown). Single-slot blocks included. Solar (NOM) charge
+   blocks are still not boosted.
+2. No energy is moved from earlier slots of the block anymore. The running stored energy is
+   clamped at the goal **only at the boosted terminal slot** (`boosted[end]` → 100 % for
+   charge, min_soc for discharge) in the final SOC loop, so the published `soc_pct` series
+   stays within bounds and still equals the energy integral of the (clamped) powers; an
+   initial SOC below min_soc is untouched.
+3. `profit_eur` is computed before the boost, so it is unchanged by the max-power command.
+   `current_plan_dispatch` / `_async_control` are unchanged: live SOC gates and caps still
+   apply at execution.
+
+**Tests:** updated `test_terminal_*`, `test_tax_losses_and_reserve_bound_the_plan`,
+below-minimum and partial-quarter tests to the new expectations (terminal slot at max,
+SOC clamped at the goal, profit unchanged); the randomized property tests now mirror the
+terminal-slot clamp when recomputing the SOC integral.

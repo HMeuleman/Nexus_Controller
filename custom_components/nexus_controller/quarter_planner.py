@@ -1014,14 +1014,19 @@ def plan_quarters(
         profit = peak[2]
         strategy = "peak"
 
+    boosted: dict[int, float] = {}
+
     def boost_terminal_slots() -> None:
         """Run the last slot of a block that reaches its SOC target at max power.
 
-        docs/planner.md §10.7: a grid charge block ending at 100 % or a discharge
-        block ending at min SOC gets its final slot raised to the maximum power
-        (capped by the sale limit for discharge). The extra energy is moved from
-        the first slots of the same block, so the SOC series is unchanged and the
-        hardware cutoff does the fine-tuning at full power.
+        docs/planner.md §10.7/§10.23: a grid charge block ending at 100 % or a
+        discharge block ending at min SOC gets its final slot set to the maximum
+        power outright (capped by the sale limit for discharge below the export
+        reserve). This also applies to single-slot blocks. No energy is moved
+        from the earlier slots of the block — the hardware cutoff (BMS / the
+        execution-time SOC gates) does the fine-tuning, so commanding max power
+        is the best guarantee of actually reaching the goal; the running stored
+        energy is clamped to the goal at the boosted slot (boosted[end]).
         """
 
         before = []
@@ -1050,7 +1055,9 @@ def plan_quarters(
             target = None
             if powers[index] < 0 and charge_sources[index] == "grid" and after[end] >= 100 - 1e-6:
                 target = -max_power_w
+                boosted[end] = 100.0
             elif powers[index] > 0 and after[end] <= min_soc_pct + 1e-6:
+                boosted[end] = min_soc_pct
                 soc_at_end = before[end]
                 if export_reserve_soc_pct is None or soc_at_end + 1e-9 >= export_reserve_soc_pct:
                     cap = max_power_w
@@ -1062,23 +1069,11 @@ def plan_quarters(
                     cap = min(max_power_w, max(0.0, house_w[end] - solar_w[end]))
                 if cap > powers[end]:
                     target = cap
-            if target is not None and end > index and powers[end] != target:
-                # Energy-preserving: move energy from the first slots of the block
-                # into the last slot until it reaches the target power.
-                movable = sum(abs(powers[k]) * hours[k] / 1000 for k in range(index, end))
-                wanted = abs(target - powers[end]) * hours[end] / 1000
-                add = min(wanted, movable)
-                powers[end] += math.copysign(add * 1000 / hours[end], powers[end])
-                move = add
-                k = index
-                while move > 1e-12 and k < end:
-                    avail = abs(powers[k]) * hours[k] / 1000
-                    take = min(avail, move)
-                    powers[k] -= math.copysign(take * 1000 / hours[k], powers[k])
-                    move -= take
-                    if abs(powers[k]) < 1e-9:
-                        powers[k] = 0.0
-                        k += 1
+            if target is not None and powers[end] != target:
+                # §10.23: set the terminal slot to the target power outright, also
+                # for single-slot blocks; the running stored energy is clamped to
+                # the goal in the final loop below (boosted[end]).
+                powers[end] = target
             index = end + 1
 
     boost_terminal_slots()
@@ -1097,6 +1092,14 @@ def plan_quarters(
         elif power > 0:
             effective = inverter_efficiency(power) if use_power_efficiency else efficiency
             stored_kwh -= power / effective * duration / 1000
+        # §10.23: a boosted terminal slot commands max power, so the running stored
+        # energy can overshoot the goal; clamp it there. Other slots (including an
+        # initial SOC below min_soc) are untouched.
+        if index in boosted:
+            if power < 0:
+                stored_kwh = min(stored_kwh, capacity_kwh)
+            elif power > 0:
+                stored_kwh = max(stored_kwh, capacity_kwh * min_soc_pct / 100)
         value = stored_kwh / capacity_kwh * 100
         if abs(value - min_soc_pct) < 1e-8:
             value = min_soc_pct
