@@ -119,7 +119,9 @@
       "heatpump_forecast": {"name": "Warmtepompverwachting komende 24 uur"},
       "demand_forecast_now": {"name": "Verbruiksverwachting nu"},
       "demand_temp_forecast": {"name": "Temperatuurverwachting"},
-      "demand_temp_actual": {"name": "Werkelijke temperatuur"}
+      "demand_temp_actual": {"name": "Werkelijke temperatuur"},
+      "capacity_multiplier": {"name": "Batterijcapaciteit vermenigvuldiger"},
+      "effective_capacity_kwh": {"name": "Effectieve batterijcapaciteit (kWh)"}
     },
     "number": {
       "powersave_cooldown_min": {"name": "Omvormer energiebesparing wachttijd"},

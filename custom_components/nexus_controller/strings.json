@@ -113,7 +113,9 @@
       "heatpump_forecast": {"name": "Heat-pump forecast next 24 hours"},
       "demand_forecast_now": {"name": "Consumption forecast now"},
       "demand_temp_forecast": {"name": "Temperature forecast"},
-      "demand_temp_actual": {"name": "Actual temperature"}
+      "demand_temp_actual": {"name": "Actual temperature"},
+      "capacity_multiplier": {"name": "Battery capacity multiplier"},
+      "effective_capacity_kwh": {"name": "Effective battery capacity (kWh)"}
     },
     "number": {
       "powersave_cooldown_min": {"name": "Inverter powersave cooldown"},

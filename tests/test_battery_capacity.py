@@ -15,8 +15,10 @@ from custom_components.nexus_controller.const import (
     CAPACITY_FACTOR_MIN,
     CAPACITY_FACTOR_SAMPLE_MAX,
     CAPACITY_FACTOR_SAMPLE_MIN,
+    CAPACITY_SAMPLE_VERSION,
     CONF_BATTERY_CAPACITY,
     DEFAULT_BATTERY_CAPACITY_KWH,
+    ONE_WAY_EFFICIENCY,
     SET_CAPACITY_CORRECTION,
     SET_CONTROL_ENABLED,
     SETTING_DEFAULTS,
@@ -125,83 +127,124 @@ def test_effective_capacity_clamps_extreme_factors():
     assert high.effective_capacity_kwh == pytest.approx(20.48 / CAPACITY_FACTOR_MAX)
 
 
-def test_factor_sample_skips_idle_tiny_or_unmoved_slots():
+def test_factor_sample_uses_actual_discharge_energy_only():
+    """§10.29: sample = configured / implied, implied from ACTUAL discharged energy."""
     sample = NexusCoordinator._capacity_factor_sample
-    assert sample(0.0, 50.0, 60.0, 58.0) is None  # no planned power
-    assert sample(-10000.0, 50.0, 50.1, 50.2) is None  # predicted delta too small
-    assert sample(-10000.0, 50.0, 60.0, 50.05) is None  # battery did not move
-    assert sample(-10000.0, 50.0, 60.0, 58.0) == pytest.approx(0.8)
-    assert sample(10000.0, 60.0, 50.0, 53.0) == pytest.approx(0.7)
-    assert sample(-10000.0, 50.0, 60.0, 75.0) == CAPACITY_FACTOR_SAMPLE_MAX
-    assert sample(-10000.0, 50.0, 60.0, 45.0) == CAPACITY_FACTOR_SAMPLE_MIN
+    # 2.0 kWh discharged, SOC -10 pp, capacity 20, eff 1.0 -> implied 20 kWh -> 1.0
+    assert sample(2.0, -10.0, 20.0, 1.0) == pytest.approx(1.0)
+    # implied 25 kWh (battery bigger than configured) -> factor 0.8
+    assert sample(2.0, -8.0, 20.0, 1.0) == pytest.approx(0.8)
+    # no discharge energy -> skip (charge/idle quarters never calibrate)
+    assert sample(0.0, -10.0, 20.0, 1.0) is None
+    assert sample(-2.0, 10.0, 20.0, 1.0) is None
+    # too-small movements -> skip
+    assert sample(0.2, -10.0, 20.0, 1.0) is None
+    assert sample(2.0, -0.1, 20.0, 1.0) is None
+    # clamps
+    assert sample(2.0, -20.0, 20.0, 1.0) == CAPACITY_FACTOR_SAMPLE_MAX  # implied 10 -> 2.0
+    assert sample(2.0, -2.5, 20.0, 1.0) == CAPACITY_FACTOR_SAMPLE_MIN  # implied 80 -> 0.25
 
 
-def test_update_capacity_factor_folds_finished_quarter_into_ema():
+def test_update_capacity_factor_folds_finished_discharge_into_ema():
     committed_start = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
     coordinator = _tracking_coordinator(
         commitment={
             "forecast_start": committed_start.isoformat(),
-            "power_w": -10000.0,
-            "soc_pct": 60.0,
+            "power_w": 10000.0,  # discharge commitment
+            "duration_hours": 0.25,
         },
-        track={"start": committed_start.timestamp(), "soc_start": 50.0},
+        track={"start": committed_start.timestamp(), "soc_start": 60.0},
     )
-    next_quarter = datetime(2026, 11, 12, 12, 15, tzinfo=UTC)
-    coordinator._update_capacity_factor(57.0, next_quarter)
 
-    expected = 1.0 + CAPACITY_CORRECTION_ALPHA * (0.7 - 1.0)
+    next_quarter = datetime(2026, 11, 12, 12, 15, tzinfo=UTC)
+    coordinator._update_capacity_factor(53.0, next_quarter, discharge_energy_kwh=2.0)
+
+    sample = NexusCoordinator._capacity_factor_sample(
+        2.0, 53.0 - 60.0, DEFAULT_BATTERY_CAPACITY_KWH, ONE_WAY_EFFICIENCY
+    )
+    assert sample is not None
+    expected = 1.0 + CAPACITY_CORRECTION_ALPHA * (sample - 1.0)
     assert coordinator._capacity_factor == pytest.approx(expected)
     assert coordinator.tracker.capacity_kwh == pytest.approx(20.48 / expected)
     assert coordinator._slot_soc_track is None
     coordinator._store.async_delay_save.assert_called_once()
 
 
-def test_update_capacity_factor_ignores_running_mismatched_or_disabled_cases():
+def test_update_capacity_factor_ignores_charge_running_mismatched_or_disabled_cases():
     committed_start = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
-    commitment = {
+    discharge = {
         "forecast_start": committed_start.isoformat(),
-        "power_w": -10000.0,
-        "soc_pct": 60.0,
+        "power_w": 10000.0,
+        "duration_hours": 0.25,
     }
-    track = {"start": committed_start.timestamp(), "soc_start": 50.0}
-    still_running = _tracking_coordinator(commitment=commitment, track=track)
-    still_running._update_capacity_factor(57.0, committed_start)
+    charge = {
+        "forecast_start": committed_start.isoformat(),
+        "power_w": -10000.0,  # §10.29: charge quarters never calibrate
+        "duration_hours": 0.25,
+    }
+    track = {"start": committed_start.timestamp(), "soc_start": 60.0}
+    next_quarter = datetime(2026, 11, 12, 12, 15, tzinfo=UTC)
+
+    still_running = _tracking_coordinator(commitment=discharge, track=track)
+    still_running._update_capacity_factor(53.0, committed_start, 2.0)
     assert still_running._capacity_factor == 1.0
 
     wrong_track = _tracking_coordinator(
-        commitment=commitment, track={"start": 0.0, "soc_start": 50.0}
+        commitment=discharge, track={"start": 0.0, "soc_start": 60.0}
     )
-    wrong_track._update_capacity_factor(57.0, datetime(2026, 11, 12, 12, 15, tzinfo=UTC))
+    wrong_track._update_capacity_factor(53.0, next_quarter, 2.0)
     assert wrong_track._capacity_factor == 1.0
 
-    disabled = _tracking_coordinator(correction=False, commitment=commitment, track=track)
-    disabled._update_capacity_factor(57.0, datetime(2026, 11, 12, 12, 15, tzinfo=UTC))
+    disabled = _tracking_coordinator(correction=False, commitment=discharge, track=track)
+    disabled._update_capacity_factor(53.0, next_quarter, 2.0)
     assert disabled._capacity_factor == 1.0
 
-    no_control = _tracking_coordinator(control=False, commitment=commitment, track=track)
-    no_control._update_capacity_factor(57.0, datetime(2026, 11, 12, 12, 15, tzinfo=UTC))
+    no_control = _tracking_coordinator(control=False, commitment=discharge, track=track)
+    no_control._update_capacity_factor(53.0, next_quarter, 2.0)
     assert no_control._capacity_factor == 1.0
 
+    # charge commitment with actual energy present: still ignored (§10.29)
+    charge_coord = _tracking_coordinator(commitment=charge, track=track)
+    charge_coord._update_capacity_factor(53.0, next_quarter, -2.0)
+    assert charge_coord._capacity_factor == 1.0
 
-def test_update_capacity_factor_clamps_ema_to_bounds():
+    # discharge commitment but no actual energy fetched: ignored
+    no_energy = _tracking_coordinator(commitment=discharge, track=track)
+    no_energy._update_capacity_factor(53.0, next_quarter)
+    assert no_energy._capacity_factor == 1.0
+
+
+def test_update_capacity_factor_clamps_ema_to_ten_percent_bounds():
     committed_start = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
     coordinator = _tracking_coordinator(
         factor=CAPACITY_FACTOR_MIN,
         commitment={
             "forecast_start": committed_start.isoformat(),
-            "power_w": -10000.0,
-            "soc_pct": 60.0,
+            "power_w": 10000.0,
+            "duration_hours": 0.25,
         },
-        track={"start": committed_start.timestamp(), "soc_start": 50.0},
+        track={"start": committed_start.timestamp(), "soc_start": 60.0},
     )
-    coordinator._update_capacity_factor(52.0, datetime(2026, 11, 12, 12, 15, tzinfo=UTC))
-    assert coordinator._capacity_factor == CAPACITY_FACTOR_MIN
+    coordinator._update_capacity_factor(55.0, datetime(2026, 11, 12, 12, 15, tzinfo=UTC), 2.0)
+    assert coordinator._capacity_factor == CAPACITY_FACTOR_MIN == 0.9
+    coordinator2 = _tracking_coordinator(
+        factor=CAPACITY_FACTOR_MAX,
+        commitment={
+            "forecast_start": committed_start.isoformat(),
+            "power_w": 10000.0,
+            "duration_hours": 0.25,
+        },
+        track={"start": committed_start.timestamp(), "soc_start": 60.0},
+    )
+    coordinator2._update_capacity_factor(40.0, datetime(2026, 11, 12, 12, 15, tzinfo=UTC), 2.0)
+    assert coordinator2._capacity_factor == CAPACITY_FACTOR_MAX == 1.1
 
 
-def test_tracker_data_persists_factor_and_state_ignores_it():
+def test_tracker_data_persists_factor_sample_version_and_state_ignores_it():
     coordinator = _tracking_coordinator(factor=0.91)
     data = coordinator._tracker_data()
     assert data["capacity_factor"] == 0.91
+    assert data["capacity_sample_version"] == CAPACITY_SAMPLE_VERSION
     assert "stored_value" in data
     state = BatteryTracker.state_from_dict(data)
     assert state.stored_value == data["stored_value"]

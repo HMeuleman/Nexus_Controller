@@ -42,7 +42,9 @@ from .const import (
     CAPACITY_FACTOR_MIN,
     CAPACITY_FACTOR_SAMPLE_MAX,
     CAPACITY_FACTOR_SAMPLE_MIN,
+    CAPACITY_SAMPLE_MIN_DISCHARGE_KWH,
     CAPACITY_SAMPLE_MIN_SOC_DELTA_PCT,
+    CAPACITY_SAMPLE_VERSION,
     CONF_BATTERY_CAPACITY,
     CONF_BATTERY_POWER,
     CONF_BATTERY_SOC,
@@ -78,7 +80,6 @@ from .const import (
     LEGACY_MIN_MARGIN,
     LEGACY_PHASE_HEADROOM,
     MAX_BATTERY_POWER_W,
-    MIN_CHARGE_POWER_W,
     ONE_WAY_EFFICIENCY,
     PHASE_POWER_ENTITIES,
     PID_FILTER_ALPHA,
@@ -327,13 +328,27 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         stored = await self._store.async_load()
         if isinstance(stored, dict):
             self.tracker.state = BatteryTracker.state_from_dict(stored)
-            factor = stored.get("capacity_factor")
-            if (
-                isinstance(factor, (int, float))
-                and math.isfinite(factor)
-                and CAPACITY_FACTOR_MIN <= factor <= CAPACITY_FACTOR_MAX
-            ):
-                self._capacity_factor = float(factor)
+            if stored.get("capacity_sample_version") != CAPACITY_SAMPLE_VERSION:
+                # §10.29: the sample definition changed (discharge-only, actual energy),
+                # so a previously persisted factor is not comparable — reset once to 1.0
+                # and do NOT re-apply the old value below.
+                if self._capacity_factor != 1.0:
+                    _LOGGER.info(
+                        "Capacity sample definition v%s: resetting correction factor to 1.0 "
+                        "(was %.4f); effective capacity %.3f kWh",
+                        CAPACITY_SAMPLE_VERSION,
+                        self._capacity_factor,
+                        self.effective_capacity_kwh,
+                    )
+                self._capacity_factor = 1.0
+            else:
+                factor = stored.get("capacity_factor")
+                if (
+                    isinstance(factor, (int, float))
+                    and math.isfinite(factor)
+                    and CAPACITY_FACTOR_MIN <= factor <= CAPACITY_FACTOR_MAX
+                ):
+                    self._capacity_factor = float(factor)
             self._export_tax_auto_off_done = bool(stored.get("export_tax_auto_off_done"))
             self.tracker.capacity_kwh = self.effective_capacity_kwh
         demand = await self._demand_store.async_load()
@@ -1981,6 +1996,14 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         data["cycles_today"] = state.cycles_today
         data["cycles_total"] = state.cycles_total
         data["earned_today"] = state.earned_today
+        # §10.29: expose the correction as a MULTIPLIER (effective / configured) so the
+        # user can multiply the configured battery size to get the planner's capacity.
+        data["capacity_multiplier"] = (
+            round(self.effective_capacity_kwh / self.battery_capacity_kwh, 6)
+            if self.battery_capacity_kwh > 0
+            else None
+        )
+        data["effective_capacity_kwh"] = round(self.effective_capacity_kwh, 4)
 
     def _read_solar(self, data: dict[str, float | str | None], now: datetime) -> float:
         """Return expected free PV charge in kWh, and publish the surplus estimate."""
@@ -2770,6 +2793,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         return {
             **self.tracker.as_dict(),
             "capacity_factor": round(self._capacity_factor, 6),
+            "capacity_sample_version": CAPACITY_SAMPLE_VERSION,
             "export_tax_auto_off_done": self._export_tax_auto_off_done,
         }
 
@@ -2809,21 +2833,48 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
 
     @staticmethod
     def _capacity_factor_sample(
-        power_w: float, soc_start: float, soc_end_plan: float, soc_now: float
+        discharge_energy_kwh: float,
+        soc_delta_pct: float,
+        capacity_kwh: float,
+        efficiency: float,
     ) -> float | None:
-        """Measured actual/predicted SOC ratio for one finished slot, or None to skip."""
-        predicted = soc_end_plan - soc_start
-        if abs(power_w) < MIN_CHARGE_POWER_W or abs(predicted) < CAPACITY_SAMPLE_MIN_SOC_DELTA_PCT:
+        """§10.29: factor sample from the ACTUAL discharged battery energy vs the actual
+        SOC delta of one finished committed quarter (discharge only).
+
+        The old ratio compared actual against *planned* SOC deltas, so DLB-capped
+        charge quarters (planned −10 kW, actual −6 kW) corrupted the factor. Now:
+        implied usable capacity = (discharge_energy / efficiency) / (−Δsoc/100), and
+        the sample is configured / implied (1.0 = the configured capacity is exact).
+        Returns None for non-discharge or too-small slots.
+        """
+        if discharge_energy_kwh < CAPACITY_SAMPLE_MIN_DISCHARGE_KWH:
             return None
-        actual = soc_now - soc_start
-        if abs(actual) < 0.2:
-            # The battery barely moved: control was likely off or in manual mode.
+        if -soc_delta_pct < CAPACITY_SAMPLE_MIN_SOC_DELTA_PCT:
             return None
-        sample = actual / predicted
+        implied_kwh = (discharge_energy_kwh / efficiency) / (-soc_delta_pct / 100)
+        if implied_kwh <= 0:
+            return None
+        sample = capacity_kwh / implied_kwh
         return min(max(sample, CAPACITY_FACTOR_SAMPLE_MIN), CAPACITY_FACTOR_SAMPLE_MAX)
 
-    def _update_capacity_factor(self, soc: float, current_quarter_start: datetime) -> None:
-        """Fold the finished committed quarter into the EMA capacity correction factor."""
+    def _update_capacity_factor(
+        self,
+        soc: float,
+        current_quarter_start: datetime,
+        discharge_energy_kwh: float | None = None,
+    ) -> None:
+        """Fold the finished committed quarter into the EMA capacity correction factor.
+
+        §10.29: only committed DISCHARGE quarters calibrate the factor, and the sample
+        uses the ACTUAL battery energy discharged over the quarter
+        (``discharge_energy_kwh``) — never the planned power. Charge quarters are
+        skipped: DLB caps the actual charge power, so planned-vs-actual mismatches
+        there corrupt the ratio. Without an explicit energy (production call site),
+        the actual energy is fetched from the recorder asynchronously first.
+        """
+        if discharge_energy_kwh is None:
+            self._schedule_capacity_update(soc, current_quarter_start)
+            return
         if not self.settings.get(SET_CAPACITY_CORRECTION, True):
             return
         if not self.settings.get(SET_CONTROL_ENABLED, False):
@@ -2842,27 +2893,117 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             return  # the committed quarter is still running
         if track.get("start") != committed_start.timestamp():
             return
-        sample = self._capacity_factor_sample(
-            float(commitment.get("power_w") or 0.0),
-            float(track.get("soc_start")),
-            float(commitment.get("soc_pct")),
-            soc,
-        )
+        planned_power = float(commitment.get("power_w") or 0.0)
         self._slot_soc_track = None
+        if planned_power <= 0 or discharge_energy_kwh is None:
+            return  # §10.29: discharge-only, actual-energy calibration
+        sample = self._capacity_factor_sample(
+            discharge_energy_kwh,
+            soc - float(track.get("soc_start")),
+            self.battery_capacity_kwh,
+            ONE_WAY_EFFICIENCY,
+        )
         if sample is None:
             return
-        factor = getattr(self, "_capacity_factor", 1.0) + CAPACITY_CORRECTION_ALPHA * (
-            sample - getattr(self, "_capacity_factor", 1.0)
-        )
+        previous = getattr(self, "_capacity_factor", 1.0)
+        factor = previous + CAPACITY_CORRECTION_ALPHA * (sample - previous)
         self._capacity_factor = min(max(factor, CAPACITY_FACTOR_MIN), CAPACITY_FACTOR_MAX)
+        at_bound = self._capacity_factor in (CAPACITY_FACTOR_MIN, CAPACITY_FACTOR_MAX)
+        if at_bound and self._capacity_factor != previous:
+            _LOGGER.warning(
+                "Capacity correction factor hit the ±10%% bound (%.2f); "
+                "effective capacity %.3f kWh. If this persists, reconfigure the "
+                "actual battery capacity instead.",
+                self._capacity_factor,
+                self.effective_capacity_kwh,
+            )
         self.tracker.capacity_kwh = self.effective_capacity_kwh
         self._store.async_delay_save(self._tracker_data, 60)
         _LOGGER.info(
-            "Capacity correction factor updated to %.4f (sample %.4f); effective capacity %.3f kWh",
+            "Capacity correction factor updated to %.4f (sample %.4f, discharged "
+            "%.3f kWh); effective capacity %.3f kWh",
             self._capacity_factor,
             sample,
+            discharge_energy_kwh,
             self.effective_capacity_kwh,
         )
+
+    def _schedule_capacity_update(self, soc: float, current_quarter_start: datetime) -> None:
+        """Schedule the async capacity-factor update (recorder energy fetch) safely."""
+        create_task = getattr(getattr(self, "hass", None), "async_create_task", None)
+        if callable(create_task):
+            try:
+                create_task(self._async_update_capacity_factor(soc, current_quarter_start))
+            except Exception:
+                _LOGGER.exception("Could not schedule capacity factor update")
+
+    async def _async_update_capacity_factor(
+        self, soc: float, current_quarter_start: datetime
+    ) -> None:
+        """Fetch the actual battery energy of the finished committed quarter from the
+        recorder and fold it into the capacity factor (discharge-only, §10.29)."""
+        commitment = getattr(self, "_quarter_commitment", None)
+        track = getattr(self, "_slot_soc_track", None)
+        if (
+            not isinstance(commitment, dict)
+            or not isinstance(track, dict)
+            or float(commitment.get("power_w") or 0.0) <= 0
+        ):
+            return
+        try:
+            committed_start = datetime.fromisoformat(commitment["forecast_start"]).astimezone(UTC)
+            duration = float(commitment.get("duration_hours") or 0.25)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return
+        batt_eid = self.configured_entity_id(CONF_BATTERY_POWER)
+        if not batt_eid:
+            return
+        try:
+            from homeassistant.components.recorder.history import get_significant_states
+
+            instance = get_instance(self.hass)
+            end = committed_start + timedelta(hours=duration)
+            states = await instance.async_add_executor_job(
+                partial(
+                    get_significant_states,
+                    self.hass,
+                    committed_start,
+                    end,
+                    [batt_eid],
+                    None,
+                    True,
+                    True,
+                )
+            )
+        except Exception as err:
+            _LOGGER.warning("Capacity factor: battery history fetch failed: %s", err)
+            return
+        rows = sorted(
+            (s.last_updated, parse_numeric_state(s.state))
+            for s in states.get(batt_eid, [])
+            if parse_numeric_state(s.state) is not None
+        )
+        if len(rows) < 2:
+            return
+        energy_kwh = 0.0
+        prev_t, prev_w = rows[0]
+        if prev_t > committed_start:
+            # prepend the state at the quarter start
+            first = self.hass.states.get(batt_eid)
+            start_w = parse_numeric_state(first.state) if first is not None else None
+            if start_w is not None:
+                rows.insert(0, (committed_start, start_w))
+                prev_t, prev_w = rows[0]
+        for ts, w in rows[1:]:
+            if ts <= committed_start:
+                prev_t, prev_w = ts, w
+                continue
+            if ts >= end:
+                energy_kwh += (prev_w + w) / 2 * (end - prev_t).total_seconds() / 3600 / 1000
+                break
+            energy_kwh += (prev_w + w) / 2 * (ts - prev_t).total_seconds() / 3600 / 1000
+            prev_t, prev_w = ts, w
+        self._update_capacity_factor(soc, current_quarter_start, energy_kwh)
 
     def _number(self, key: str, default: float) -> float:
         """Return a configured numeric option or its safe default."""

@@ -164,15 +164,20 @@ DEFAULT_STORED_VALUE: Final = 0.10
 # Usable capacity of the 20 kWh Nexus module (nominal 20.48 kWh); configurable via
 # CONF_BATTERY_CAPACITY as the first field of the config/options flow.
 DEFAULT_BATTERY_CAPACITY_KWH: Final = 20.48
-# Auto-tracked capacity correction: EMA of the measured actual/predicted SOC ratio per
-# finished committed quarter. Effective planning capacity = configured / factor; the factor
-# is clamped so a few bad samples cannot run away.
-CAPACITY_FACTOR_MIN: Final = 0.8
-CAPACITY_FACTOR_MAX: Final = 1.25
+# Auto-tracked capacity correction: EMA of the measured factor per finished committed
+# DISCHARGE quarter (§10.29 — discharge only, from actual battery energy, not planned
+# power). Effective planning capacity = configured / factor; the factor is clamped to
+# ±10 % (0.9..1.1) so a few bad samples cannot run away — at the bound the user should
+# reconfigure the actual battery size instead.
+CAPACITY_FACTOR_MIN: Final = 0.9
+CAPACITY_FACTOR_MAX: Final = 1.1
 CAPACITY_FACTOR_SAMPLE_MIN: Final = 0.5
 CAPACITY_FACTOR_SAMPLE_MAX: Final = 1.5
 CAPACITY_CORRECTION_ALPHA: Final = 0.3
 CAPACITY_SAMPLE_MIN_SOC_DELTA_PCT: Final = 0.5
+CAPACITY_SAMPLE_MIN_DISCHARGE_KWH: Final = 0.5
+# Bump when the sample definition changes; the persisted factor is reset to 1.0 once.
+CAPACITY_SAMPLE_VERSION: Final = 2
 ONE_WAY_EFFICIENCY: Final = 0.97
 ROUND_TRIP_EFFICIENCY: Final = ONE_WAY_EFFICIENCY**2
 PID_INTEGRAL_LIMIT_WS: Final = 5_000.0
@@ -253,6 +258,8 @@ ENTITY_LABELS: Final = {
     "demand_forecast_now": ("demand_forecast_now", "W"),
     "demand_temp_forecast": ("demand_temp_forecast", "°C"),
     "demand_temp_actual": ("demand_temp_actual", "°C"),
+    "capacity_multiplier": ("capacity_multiplier", None),
+    "effective_capacity_kwh": ("effective_capacity_kwh", "kWh"),
 }
 
 ENTITY_PRECISION: Final = {
