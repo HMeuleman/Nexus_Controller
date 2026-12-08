@@ -3722,6 +3722,85 @@ def test_frontload_tiebreak_does_not_override_real_price_difference():
     assert min(charge_indices) >= 4  # cheap window at slots 4..7, not the front
 
 
+def test_frontload_accepts_up_to_one_cent_loss_for_earlier_charging():
+    """§10.28: a later window that is only 0.3 cent/kWh cheaper is NOT worth it —
+    the planner charges the earliest slots at max power (accepted loss <= 1 cent)."""
+    result = plan_quarters(
+        [0.30] * 4 + [0.297] * 4 + [0.90] * 4,
+        capacity_kwh=10.0,
+        initial_soc_pct=10.0,
+        min_soc_pct=10.0,
+        max_power_w=10_000.0,
+        efficiency=1.0,
+        min_profit_eur_per_kwh=0.08,
+        export_tax_eur_per_kwh=0.0,
+    )
+
+    charge_indices = [i for i, p in enumerate(result.power_w) if p < 0]
+    # Charging starts at the earliest slot at max power (old behavior picked the
+    # later 0.297 window); within the 1-cent willingness a slightly cheaper later
+    # slot may still fill the tail, but never displaces the early block.
+    assert charge_indices[0] == 0
+    assert result.power_w[0] == pytest.approx(-10_000.0)
+    assert not all(i >= 4 for i in charge_indices)
+
+
+def test_frontload_rejects_more_than_one_cent_loss():
+    """§10.28: a later window that is 2 cents/kWh cheaper still wins — the
+    willingness to pay for earliness is capped at 1 cent/kWh."""
+    result = plan_quarters(
+        [0.30] * 4 + [0.28] * 4 + [0.90] * 4,
+        capacity_kwh=10.0,
+        initial_soc_pct=10.0,
+        min_soc_pct=10.0,
+        max_power_w=10_000.0,
+        efficiency=1.0,
+        min_profit_eur_per_kwh=0.08,
+        export_tax_eur_per_kwh=0.0,
+    )
+
+    charge_indices = [i for i, p in enumerate(result.power_w) if p < 0]
+    assert charge_indices, "expected a charge block"
+    assert min(charge_indices) >= 4
+
+
+def test_peak_planner_frontloads_within_one_cent():
+    """§10.28: the peak-first search also sources from the earliest slots when the
+    later slots are at most 1 cent/kWh cheaper (0.399 vs 0.40)."""
+    result = plan_quarters(
+        [0.40] * 4 + [0.399] * 4 + [0.90] * 4,
+        capacity_kwh=10.0,
+        initial_soc_pct=10.0,
+        min_soc_pct=10.0,
+        max_power_w=10_000.0,
+        efficiency=1.0,
+        min_profit_eur_per_kwh=0.08,
+        export_tax_eur_per_kwh=0.0,
+    )
+
+    charge_indices = [i for i, p in enumerate(result.power_w) if p < 0]
+    assert charge_indices == [0, 1, 2, 3]
+    assert all(result.power_w[i] == pytest.approx(-10_000.0) for i in charge_indices)
+
+
+def test_peak_planner_takes_later_window_beyond_one_cent():
+    """§10.28: later slots 2 cents/kWh cheaper are still preferred (0.38 vs 0.40)."""
+    result = plan_quarters(
+        [0.40] * 4 + [0.38] * 4 + [0.90] * 2,
+        capacity_kwh=10.0,
+        initial_soc_pct=10.0,
+        min_soc_pct=10.0,
+        max_power_w=10_000.0,
+        efficiency=1.0,
+        min_profit_eur_per_kwh=0.08,
+        export_tax_eur_per_kwh=0.0,
+    )
+
+    charge_indices = [i for i, p in enumerate(result.power_w) if p < 0]
+    assert charge_indices, "expected a charge block"
+    assert min(charge_indices) >= 4
+
+
 def test_plan_prices_use_per_slot_demand_forecast_not_the_constant_fallback():
     """§10.8: prices follow house_forecast_w; house_load_w only fills unknown slots."""
     base = dict(

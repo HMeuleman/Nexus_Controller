@@ -1764,8 +1764,9 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                 "the prediction is missing; solar omitted unless forecast is complete; "
                 "missing forecast tax uses fallback; estimated profit excludes any retained "
                 "frozen slots; discharge slots within the freeze window are kept from the "
-                "previous plan (charge/idle/NOM stay replannable); future phase limits may "
-                "reduce actual power"
+                "previous plan (charge/idle/NOM stay replannable); charge blocks are "
+                "front-loaded (§10.28: up to 0.01 EUR/kWh accepted loss for earlier, "
+                "max-power charging); future phase limits (DLB) may reduce actual power"
             ),
             "slots": [
                 *frozen_slots,

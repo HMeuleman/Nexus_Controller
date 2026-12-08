@@ -1143,3 +1143,43 @@ The token still rotates per snapshot; the download view (`debug_view.py`, §10.2
 
 **Tests:** `test_debug_snapshot_writes_single_tgz_and_notification` extended to assert the
 markdown link, the bare token URL and the `/local/` fallback URL are all in the message.
+
+### 10.28 Front-load willingness: charge as early as possible, accept up to 0.01 €/kWh loss, prefer max power — **IMPLEMENTED**
+
+**Why (user, morning of 2026-12-08):** the heat pump switched on in the morning and DLB capped
+the battery charge power (plan said −10000 W, the controller could only deliver ~6.1 kW,
+status `rate_limited`). Because the planner had spread the charge over scattered "cheapest"
+slots (02:45, 04:00, 05:00, 06:00 UTC), the DLB cap pushed the remaining charge into the
+expensive hours (06:00–06:30 UTC at 0.32–0.40 €/kWh) instead of finishing inside the cheap
+window. User's rule: pick charge moments **as early as possible**, even accepting up to
+**1 cent/kWh loss**, and prefer **more charge power** at those moments; the planner should
+assume max power is not always available (DLB), which front-loading handles by keeping any
+shortfall inside the early window.
+
+**Behavior (`quarter_planner.py`):**
+
+1. DP: cycles are compared on `gain − frontload_penalty`, where the penalty is
+   `0.01 €/kWh × lateness × bought_kwh` and lateness is the mean slot index of the charge
+   block normalized to the pre-sell window (`sell_start`). So a charge block is moved earlier
+   whenever the real price sacrifice is ≤ 0.01 €/kWh; a genuinely cheaper (> 1 cent) later
+   window still wins. The **min-profit gate still uses the real gain** — an actually
+   loss-making cycle is never planned. The tiny §10.26 tie-break (earlier + shorter block)
+   remains for exact ties. Reported `profit_eur` is the **real** profit (tracked in a parallel
+   `real_profit` table); only the comparison uses the adjusted value, including the
+   DP-vs-peak choice.
+2. Peak-first search: charge opportunities are sorted by *effective* cost
+   `real_cost + 0.01 €/kWh × index/seed` (lateness within the pre-peak window), so the sold
+   energy is sourced from the earliest slots unless a later slot is more than 1 cent/kWh
+   cheaper. Real costs stay in the accounting and margin gates.
+3. Chosen slots run at **max power** (§10.26 whole-block boost for goal-reaching blocks;
+   the peak search fills each picked slot up to `max_power_w`).
+
+**Verified by replay** of the 2026-12-08 morning inputs: at 02:30Z (SOC 20 %) the plan now
+charges −10000 W from 02:30 on (02:30, 02:45, 03:00, 03:15 partial) and reaches 100 % by
+05:00Z (06:00 local), instead of scattering charge until 06:00Z; the 06:00Z charge at the
+rising price is gone.
+
+**Tests:** `test_frontload_accepts_up_to_one_cent_loss_for_earlier_charging` (0.3 cent later
+window loses to the front), `test_frontload_rejects_more_than_one_cent_loss` (2 cents later
+window wins), `test_peak_planner_frontloads_within_one_cent`,
+`test_peak_planner_takes_later_window_beyond_one_cent`.

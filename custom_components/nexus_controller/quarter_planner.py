@@ -296,13 +296,26 @@ def plan_quarters(
 
     count = len(prices)
     input_per_slot = max_power_w / 4000
-    # §10.26: front-load tie-break. Among cycles with (near-)equal profit the DP
-    # prefers charge blocks that start earlier and are shorter (higher power), so
-    # a profitable window is charged at max power as early as possible and any
-    # shortfall can still be topped up later in the window at still-acceptable
-    # prices. The bonus is orders of magnitude below any real profit difference,
-    # so it only breaks ties; the min-profit gate still uses the real gain.
+    # §10.26/§10.28: front-load preference for grid charging. The DP compares
+    # cycles on an adjusted gain: gain minus a lateness premium of up to
+    # FRONTLOAD_WILLINGNESS_EUR_PER_KWH per charged kWh (0 = earliest slot,
+    # 1 = latest). So among profitable cycles the planner prefers charge blocks
+    # that start earlier — accepting up to 1 cent/kWh of real loss for
+    # earliness — and, via the tiny tie-break bonus, shorter (higher-power)
+    # blocks. The min-profit gate still uses the REAL gain, so an actually
+    # loss-making cycle is never planned. Rationale (user, 2026-12-08): DLB can
+    # cap the charge power at execution (heat pump on a phase); charging early
+    # at max power keeps any such shortfall inside the cheap window instead of
+    # pushing it into expensive hours.
     frontload_eur_per_slot = 1e-9
+    frontload_willingness = 0.01
+
+    def frontload_penalty(buy_start: int, buy_end: int, bought_kwh: float, span: int) -> float:
+        # Lateness is measured within the pre-sell window (span = sell_start), so
+        # the premium between the earliest and the latest possible charge block
+        # reaches the full willingness (0.01 €/kWh charged).
+        lateness = (buy_start + buy_end - 1) / 2 / max(span, 1)
+        return frontload_willingness * lateness * bought_kwh
     if not count:
         return QuarterPlan((0.0,) * count, (initial_soc_pct,) * count, 0.0)
     deficit = capacity_kwh * max(0.0, min_soc_pct - initial_soc_pct) / 100
@@ -591,10 +604,14 @@ def plan_quarters(
         )
 
     best = [[0.0] * (count + 1)] + [[-math.inf] * (count + 1) for _ in levels[1:]]
+    # Real (unpenalized) profit of the adjusted-best plan, for reporting; the DP
+    # compares on `best` (front-load adjusted, §10.28) but reports `real_profit`.
+    real_profit = [[0.0] * (count + 1)] + [[-math.inf] * (count + 1) for _ in levels[1:]]
     choices: list[list[tuple | None]] = [[None] * (count + 1) for _ in levels]
     for end in range(1, count + 1):
         for state, headroom in enumerate(headrooms):
             best[state][end] = best[state][end - 1]
+            real_profit[state][end] = real_profit[state][end - 1]
             if headroom <= 0 or (deficit > 0 and state == 0):
                 continue
             max_blocks = min(
@@ -640,14 +657,20 @@ def plan_quarters(
                                     - purchase_price(buy_start, buy_end, charge_w) * bought
                                 )
                                 if gain / sold + 1e-12 >= min_profit_eur_per_kwh:
+                                    # §10.28: compare on the front-load-adjusted gain
+                                    # (real gate above still uses the real gain).
                                     profit = (
                                         best[previous_state][buy_start]
                                         + gain
+                                        - frontload_penalty(buy_start, buy_end, bought, sell_start)
                                         + frontload_eur_per_slot
                                         * (2 * count - buy_start - buy_count)
                                     )
                                     if profit > best[state][end] + 1e-12:
                                         best[state][end] = profit
+                                        real_profit[state][end] = (
+                                            real_profit[previous_state][buy_start] + gain
+                                        )
                                         choices[state][end] = (
                                             "cycle",
                                             buy_start,
@@ -689,10 +712,14 @@ def plan_quarters(
                             solar_profit = (
                                 best[previous_state][buy_start]
                                 + solar_gain
+                                - frontload_penalty(buy_start, buy_end, solar_energy, sell_start)
                                 + frontload_eur_per_slot * (2 * count - buy_start - buy_count)
                             )
                             if solar_profit > best[state][end] + 1e-12:
                                 best[state][end] = solar_profit
+                                real_profit[state][end] = (
+                                    real_profit[previous_state][buy_start] + solar_gain
+                                )
                                 choices[state][end] = (
                                     "solar_cycle",
                                     buy_start,
@@ -732,6 +759,7 @@ def plan_quarters(
                         profit = best[previous_state][sell_start] + gain
                         if profit > best[state][end] + 1e-12:
                             best[state][end] = profit
+                            real_profit[state][end] = real_profit[previous_state][sell_start] + gain
                             choices[state][end] = (
                                 "initial",
                                 sell_start,
@@ -889,7 +917,17 @@ def plan_quarters(
                                     "solar",
                                 )
                             )
-                    opportunities.sort(key=lambda item: (item[0], item[1]))
+                    # §10.28: source the sold energy from the EARLIEST slots first,
+                    # accepting up to 1 cent/kWh higher real cost for earlier
+                    # charging (effective cost = real cost + willingness * lateness
+                    # within the pre-peak window); the real cost stays in the
+                    # accounting and margin gates.
+                    opportunities.sort(
+                        key=lambda item: (
+                            item[0] + frontload_willingness * item[1] / max(seed, 1),
+                            item[1],
+                        )
+                    )
                     # §10.17: a charge opportunity must at least be able to clear the
                     # margin against the peak's own sale price on the round trip;
                     # otherwise the blended gain/sold check would let cheap existing
@@ -983,7 +1021,8 @@ def plan_quarters(
     charge_sources = ["none"] * count
     cursor = count
     state = max(range(len(levels)), key=lambda level: best[level][count])
-    profit = best[state][count]
+    profit_adjusted = best[state][count]
+    profit = real_profit[state][count]
     while cursor:
         choice = choices[state][cursor]
         if choice is None:
@@ -1024,7 +1063,10 @@ def plan_quarters(
 
     strategy = "dp"
     peak = peak_plan()
-    if peak is not None and peak[2] > profit + 1e-9:
+    # §10.28: the peak strategy is compared on the front-load-adjusted DP profit,
+    # so on equal real profit the (front-loaded) DP wins; the reported profit is
+    # always the real one.
+    if peak is not None and peak[2] > profit_adjusted + 1e-9:
         powers = peak[0]
         charge_sources = peak[1]
         profit = peak[2]
