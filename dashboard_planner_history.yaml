@@ -1,0 +1,117 @@
+type: custom:apexcharts-card
+update_interval: 5min
+apex_config:
+  chart:
+    height: 350
+    zoom:
+      enabled: true
+      type: x
+    toolbar:
+      show: true
+      tools:
+        zoom: true
+        zoomin: true
+        zoomout: true
+        pan: true
+        reset: true
+  legend:
+    show: true
+    showForSingleSeries: true
+    showForNullSeries: true
+    showForZeroSeries: true
+header:
+  show: true
+  title: Batterijresultaat 48h
+  show_states: true
+graph_span: 36h
+now:
+  show: true
+experimental:
+  color_threshold: true
+yaxis:
+  - id: power
+    decimals: 0
+    align_to: 1000
+  - id: price
+    decimals: 2
+    opposite: true
+  - id: soc
+    min: 0
+    max: 100
+    opposite: true
+    decimals: 0
+series:
+  - entity: sensor.solis_battery_power_net
+    name: Batterijvermogen
+    unit: W
+    show:
+      in_header: false
+      name_in_header: true
+      legend_value: false
+    yaxis_id: power
+    color: blue
+    curve: stepline
+    stroke_width: 2
+  - entity: sensor.nexus_controller_elektriciteitsprijs
+    name: Stroomprijs
+    unit: ' €Cent/kWh'
+    transform: return parseFloat(x) * 100;
+    show:
+      in_header: false
+      name_in_header: true
+      legend_value: false
+    yaxis_id: price
+    float_precision: 2
+    type: line
+    curve: stepline
+    color: red
+    color_threshold:
+      - value: 0
+        color: 4DD0E1
+      - value: 10
+        color: 26A69A
+      - value: 15
+        color: 4CAF50
+      - value: 20
+        color: 7CB342
+      - value: 30
+        color: FBC02D
+      - value: 40
+        color: EF6C00
+      - value: 50
+        color: B71C1C
+    stroke_width: 2
+  - entity: sensor.solis_battery_soc
+    name: SOC
+    unit: '%'
+    show:
+      in_header: false
+      name_in_header: true
+      legend_value: false
+    yaxis_id: soc
+    curve: straight
+    color: aqua
+    stroke_width: 2
+  - entity: sensor.solis_rc_force_battery_charge_power
+    name: (Dis-)Charge setting
+    transform: return parseFloat(x) * -1;
+    unit: W
+    show:
+      in_header: false
+      name_in_header: true
+      legend_value: false
+    yaxis_id: power
+    color: green
+    curve: stepline
+    stroke_width: 1
+  - entity: sensor.solis_rc_force_battery_discharge_power
+    name: Charge vermogen
+    show:
+      in_header: false
+      name_in_header: false
+      in_legend: false
+      legend_value: false
+    yaxis_id: power
+    color: green
+    curve: stepline
+    stroke_width: 1
