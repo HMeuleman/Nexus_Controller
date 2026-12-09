@@ -79,6 +79,7 @@ from .const import (
     LEGACY_DISCHARGE_PRICE_ABOVE,
     LEGACY_MIN_MARGIN,
     LEGACY_PHASE_HEADROOM,
+    MANUAL_PLAN_SETTING_KEYS,
     MAX_BATTERY_POWER_W,
     ONE_WAY_EFFICIENCY,
     PHASE_POWER_ENTITIES,
@@ -93,6 +94,13 @@ from .const import (
     SET_DISCHARGE_OFFSET,
     SET_DISCHARGE_PRICE_ABOVE,
     SET_EXPORT_INCLUDES_TAX,
+    SET_MANUAL_PLAN_CHARGE_HOUR,
+    SET_MANUAL_PLAN_CHARGE_MINUTE,
+    SET_MANUAL_PLAN_CHARGE_QUARTERS,
+    SET_MANUAL_PLAN_DISCHARGE_HOUR,
+    SET_MANUAL_PLAN_DISCHARGE_MINUTE,
+    SET_MANUAL_PLAN_DISCHARGE_QUARTERS,
+    SET_MANUAL_PLAN_REPEAT,
     SET_MANUAL_TIMEOUT,
     SET_MAX_CHARGE_PRICE,
     SET_MIN_CONTROL_POWER,
@@ -190,6 +198,148 @@ def plan_interval_s(settings: dict) -> float:
     if not math.isfinite(interval):
         interval = DEFAULT_PLAN_INTERVAL_S
     return min(max(interval, PLAN_INTERVAL_MIN_S), PLAN_INTERVAL_MAX_S)
+
+
+def manual_plan_blocks(
+    settings: dict[str, float | bool],
+    tz_name: str | None,
+    now: datetime,
+    anchors: dict | None = None,
+) -> tuple[list[dict], dict]:
+    """The fixed manual charge/discharge blocks from the settings (§10.30).
+
+    Each direction has at most one block: a start hour, a start minute (snapped
+    to 00/15/30/45) and a number of quarters; quarters = 0 means no block. The
+    candidate start is the next occurrence of that local time (today when it is
+    still ahead of the current quarter, otherwise tomorrow). With the repeat
+    switch on, the block recurs daily at the candidate. With it off (default)
+    the block is one-shot: it is anchored to the candidate the first time it is
+    seen (`anchors`, persisted by the caller) and is consumed once its window
+    has passed; changing the block re-anchors it to the next candidate.
+
+    Returns the active blocks and the anchors to persist.
+    """
+
+    timezone = dt_util.get_time_zone(tz_name) if tz_name else None
+    if timezone is None:
+        timezone = UTC
+    repeat = bool(settings.get(SET_MANUAL_PLAN_REPEAT, False))
+    # While repeating, no anchor is needed; drop stale ones.
+    anchors = {} if repeat else dict(anchors or {})
+    local_now = now.astimezone(timezone)
+    quarter_start = local_now.replace(
+        minute=local_now.minute // 15 * 15, second=0, microsecond=0
+    )
+    blocks: list[dict] = []
+    for direction, hour_key, minute_key, quarters_key in (
+        (
+            "charge",
+            SET_MANUAL_PLAN_CHARGE_HOUR,
+            SET_MANUAL_PLAN_CHARGE_MINUTE,
+            SET_MANUAL_PLAN_CHARGE_QUARTERS,
+        ),
+        (
+            "discharge",
+            SET_MANUAL_PLAN_DISCHARGE_HOUR,
+            SET_MANUAL_PLAN_DISCHARGE_MINUTE,
+            SET_MANUAL_PLAN_DISCHARGE_QUARTERS,
+        ),
+    ):
+        try:
+            hour = int(float(settings[hour_key]))
+            minute = int(float(settings[minute_key]))
+            quarters = int(float(settings[quarters_key]))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if quarters <= 0:
+            anchors.pop(direction, None)
+            continue
+        hour = min(max(hour, 0), 23)
+        minute = min(max(minute, 0), 45) // 15 * 15
+        quarters = min(quarters, 96)
+        candidate = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if candidate < quarter_start:
+            candidate += timedelta(days=1)
+        if repeat:
+            start = candidate
+        else:
+            anchor = anchors.get(direction)
+            if (
+                isinstance(anchor, dict)
+                and (anchor.get("hour"), anchor.get("minute"), anchor.get("quarters"))
+                == (hour, minute, quarters)
+            ):
+                try:
+                    start = datetime.fromisoformat(str(anchor["start"]))
+                except (TypeError, ValueError):
+                    start = candidate
+                if start.tzinfo is None:
+                    start = start.replace(tzinfo=UTC)
+                if start + timedelta(minutes=15 * quarters) <= now:
+                    continue  # one-shot block already ran: consumed
+            else:
+                start = candidate
+            anchors[direction] = {
+                "start": start.astimezone(UTC).isoformat(),
+                "hour": hour,
+                "minute": minute,
+                "quarters": quarters,
+            }
+        blocks.append({
+            "direction": direction,
+            "start": start.astimezone(UTC).isoformat(),
+            "quarters": quarters,
+        })
+    return blocks, anchors
+
+
+def manual_plan_slot_overrides_from_blocks(
+    blocks: list[dict], forecast: list[tuple[datetime, float, float]]
+) -> dict[float, dict]:
+    """Map forecast-start timestamps of manual-block quarters to fixed slot values.
+
+    A manual charge quarter runs at max grid charge power, a manual discharge
+    quarter at max discharge power as export (allowed below the export reserve,
+    still bounded by the minimum SOC at execution). On overlap the charge block
+    wins over the discharge block.
+    """
+
+    overrides: dict[float, dict] = {}
+    # Charge is applied last so it wins over a discharge block on overlap.
+    for block in sorted(blocks, key=lambda item: item["direction"] == "charge"):
+        start = datetime.fromisoformat(block["start"])
+        end = start + timedelta(minutes=15 * block["quarters"])
+        for slot_start, _, _ in forecast:
+            if not start <= slot_start < end:
+                continue
+            if block["direction"] == "charge":
+                overrides[slot_start.timestamp()] = {
+                    "power_w": -float(MAX_BATTERY_POWER_W),
+                    "charge_source": "grid",
+                    "discharge_mode": "none",
+                    "export_below_reserve_ok": False,
+                }
+            else:
+                overrides[slot_start.timestamp()] = {
+                    "power_w": float(MAX_BATTERY_POWER_W),
+                    "charge_source": "none",
+                    "discharge_mode": "export",
+                    "export_below_reserve_ok": True,
+                }
+    return overrides
+
+
+def manual_plan_slot_overrides(
+    settings: dict[str, float | bool],
+    tz_name: str | None,
+    now: datetime,
+    forecast: list[tuple[datetime, float, float]],
+    anchors: dict | None = None,
+) -> dict[float, dict]:
+    """Fixed slot values for the quarters covered by the manual blocks (§10.30)."""
+
+    blocks, _ = manual_plan_blocks(settings, tz_name, now, anchors)
+    return manual_plan_slot_overrides_from_blocks(blocks, forecast)
 
 
 def _json_default(obj: object) -> str:
@@ -299,6 +449,9 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         self._settle_cancel: CALLBACK_TYPE | None = None
         self._manual_mode: str | None = None
         self._manual_until = 0.0
+        # §10.30: anchored start of each one-shot manual block (persisted), so a
+        # fired non-repeating block is recognized as consumed after its window.
+        self._manual_plan_anchors: dict = {}
 
     def _initial_settings(self) -> dict[str, float | bool]:
         """Defaults, seeded from the pre-0.5 config options so upgrades keep their tuning."""
@@ -350,6 +503,9 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                 ):
                     self._capacity_factor = float(factor)
             self._export_tax_auto_off_done = bool(stored.get("export_tax_auto_off_done"))
+            anchors = stored.get("manual_plan_anchors")
+            if isinstance(anchors, dict):
+                self._manual_plan_anchors = anchors
             self.tracker.capacity_kwh = self.effective_capacity_kwh
         demand = await self._demand_store.async_load()
         if isinstance(demand, dict) and demand.get("sources") == self._demand_source_list():
@@ -494,6 +650,8 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             SET_CAPACITY_CORRECTION,
             SET_PLAN_FREEZE_QUARTERS,
             SET_PLAN_INTERVAL_S,
+            SET_MANUAL_PLAN_REPEAT,
+            *MANUAL_PLAN_SETTING_KEYS,
         ) and self.settings.get(key) != value:
             self._quarter_refresh_pending = True
         self.settings[key] = value
@@ -563,6 +721,37 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         self._control_status = reason
         if not self.settings[SET_CONTROL_ENABLED]:
             await self._async_release()
+
+    def manual_plan_blocks(self, now: datetime) -> list[dict]:
+        """The fixed manual charge/discharge blocks from the settings (§10.30)."""
+
+        tz_name = getattr(getattr(self.hass, "config", None), "time_zone", None)
+        blocks, _ = manual_plan_blocks(
+            self.settings, tz_name, now, self._manual_plan_anchors
+        )
+        return blocks
+
+    def _manual_plan_slot_overrides(
+        self, now: datetime, forecast: list[tuple[datetime, float, float]]
+    ) -> dict[float, dict]:
+        """Map forecast-start timestamps of manual-block quarters to fixed slot values."""
+
+        tz_name = getattr(getattr(self.hass, "config", None), "time_zone", None)
+        return manual_plan_slot_overrides(
+            self.settings, tz_name, now, forecast, self._manual_plan_anchors
+        )
+
+    async def async_cancel_manual_plan(self) -> None:
+        """Cancel all manual plan blocks (the cancel button, §10.30)."""
+
+        for key in MANUAL_PLAN_SETTING_KEYS:
+            self.settings[key] = SETTING_DEFAULTS[key]
+        self._manual_plan_anchors = {}
+        store = getattr(self, "_store", None)
+        if store is not None:
+            store.async_delay_save(self._tracker_data, 60)
+        self._quarter_refresh_pending = True
+        await self.async_refresh()
 
     async def _manual_command(
         self, data: dict[str, float | str | None], limits: tuple[float | None, float | None]
@@ -1748,6 +1937,61 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         except Exception:
             _LOGGER.exception("Experimental quarter plan failed")
             return
+        # §10.30: fixed manual blocks override whatever the planner chose for their
+        # quarters — the planner never interferes with a manual block.
+        tz_name = getattr(getattr(self.hass, "config", None), "time_zone", None)
+        previous_anchors = getattr(self, "_manual_plan_anchors", None) or {}
+        manual_blocks, updated_anchors = manual_plan_blocks(
+            self.settings, tz_name, now, previous_anchors
+        )
+        if updated_anchors != previous_anchors:
+            self._manual_plan_anchors = updated_anchors
+            store = getattr(self, "_store", None)
+            if store is not None:
+                store.async_delay_save(self._tracker_data, 60)
+        manual_overrides = manual_plan_slot_overrides_from_blocks(manual_blocks, forecast)
+        slots = [
+            *frozen_slots,
+            *[
+                {
+                    "start": max(start, now).isoformat(),
+                    "forecast_start": start.isoformat(),
+                    "duration_hours": duration,
+                    "price_eur_kwh": price,
+                    "export_tax_eur_kwh": slot_tax,
+                    "power_w": round(power, 1),
+                    "charge_source": source,
+                    "soc_pct": round(predicted_soc, 2),
+                }
+                for (start, price, duration), slot_tax, power, source, predicted_soc in zip(
+                    planning_forecast, planning_taxes, result.power_w,
+                    result.charge_source, result.soc_pct, strict=True,
+                )
+            ],
+        ]
+        manual_ids: set[int] = set()
+        for slot in slots:
+            try:
+                slot_start = datetime.fromisoformat(slot["forecast_start"]).timestamp()
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+            override = manual_overrides.get(slot_start)
+            if override is not None:
+                slot.update(override)
+                slot["power_w"] = round(float(override["power_w"]), 1)
+                manual_ids.add(id(slot))
+        if manual_ids:
+            # Recompute the predicted SOC trajectory over the overridden powers.
+            stored_kwh = self.effective_capacity_kwh * float(slots[0]["soc_pct"]) / 100
+            for slot in slots:
+                power = float(slot["power_w"])
+                duration = float(slot["duration_hours"])
+                if power < 0:
+                    stored_kwh += -power * ONE_WAY_EFFICIENCY * duration / 1000
+                elif power > 0:
+                    stored_kwh -= power / ONE_WAY_EFFICIENCY * duration / 1000
+                stored_kwh = min(max(stored_kwh, 0.0), self.effective_capacity_kwh)
+                slot["soc_pct"] = round(stored_kwh / self.effective_capacity_kwh * 100, 2)
         self.experimental_quarter_plan = {
             "generated_at": now.isoformat(),
             "minimum_earnings_eur_kwh": min_earnings,
@@ -1783,25 +2027,8 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                 "front-loaded (§10.28: up to 0.01 EUR/kWh accepted loss for earlier, "
                 "max-power charging); future phase limits (DLB) may reduce actual power"
             ),
-            "slots": [
-                *frozen_slots,
-                *[
-                    {
-                        "start": max(start, now).isoformat(),
-                        "forecast_start": start.isoformat(),
-                        "duration_hours": duration,
-                        "price_eur_kwh": price,
-                        "export_tax_eur_kwh": slot_tax,
-                        "power_w": round(power, 1),
-                        "charge_source": source,
-                        "soc_pct": round(predicted_soc, 2),
-                    }
-                    for (start, price, duration), slot_tax, power, source, predicted_soc in zip(
-                        planning_forecast, planning_taxes, result.power_w,
-                        result.charge_source, result.soc_pct, strict=True,
-                    )
-                ],
-            ],
+            "manual_plan_blocks": manual_blocks,
+            "slots": slots,
         }
         export_floor = result.export_floor_eur_per_kwh
         for slot, solar, house_w_slot in zip(
@@ -1825,7 +2052,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             )
             # A missing demand prediction for the slot blocks NOM discharge (demand_slot 0).
             demand_slot = max(0.0, (house_w_slot or 0.0) - (solar_w_slot or 0.0))
-            if id(slot) not in frozen_ids:
+            if id(slot) not in frozen_ids and id(slot) not in manual_ids:
                 slot["discharge_mode"] = (
                     "nom"
                     if 0 < slot["power_w"] <= demand_slot and demand_slot > nom_discharge_min
@@ -1835,6 +2062,18 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                 )
                 if forecast[0][0] <= now:
                     self._quarter_commitment = self.experimental_quarter_plan["slots"][0].copy()
+            if id(slot) in manual_ids:
+                # §10.30: a manual block is fixed — re-assert its values after the
+                # loop above so the export flag and discharge mode stay as set.
+                try:
+                    override = manual_overrides[
+                        datetime.fromisoformat(slot["forecast_start"]).timestamp()
+                    ]
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    override = None
+                if override is not None:
+                    slot.update(override)
+                    slot["power_w"] = round(float(override["power_w"]), 1)
             slot["action"] = slot_action(
                 float(slot["power_w"]),
                 str(slot.get("charge_source") or "none"),
@@ -2795,6 +3034,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             "capacity_factor": round(self._capacity_factor, 6),
             "capacity_sample_version": CAPACITY_SAMPLE_VERSION,
             "export_tax_auto_off_done": self._export_tax_auto_off_done,
+            "manual_plan_anchors": getattr(self, "_manual_plan_anchors", {}),
         }
 
     def _maybe_auto_disable_export_tax(self, now: datetime) -> None:

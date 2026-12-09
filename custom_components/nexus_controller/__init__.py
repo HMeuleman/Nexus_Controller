@@ -10,7 +10,7 @@ from .const import DOMAIN
 from .coordinator import NexusCoordinator
 from .debug_view import NexusDebugSnapshotView
 
-PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.NUMBER, Platform.SWITCH]
+PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.NUMBER, Platform.SWITCH, Platform.BUTTON]
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:

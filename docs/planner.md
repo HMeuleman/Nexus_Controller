@@ -1183,3 +1183,35 @@ rising price is gone.
 window loses to the front), `test_frontload_rejects_more_than_one_cent_loss` (2 cents later
 window wins), `test_peak_planner_frontloads_within_one_cent`,
 `test_peak_planner_takes_later_window_beyond_one_cent`.
+
+### 10.30 Fixed manual charge/discharge block via input numbers + cancel button — **IMPLEMENTED**
+
+**Why (user):** for experimenting and for expected price rises (e.g. fill the battery at
+night), a manual plan must be insertable and cancellable, and the planner must never
+interfere with it.
+
+**Behavior:**
+
+1. Six number entities define at most one charge and one discharge block each:
+   `manual_plan_{charge,discharge}_{hour,minute,quarters}`. The minute is snapped to
+   00/15/30/45 (number step 15, and clamped again in the coordinator); `quarters = 0`
+   means no block of that direction. Entering a new block of the same direction replaces
+   the old one; a charge and a discharge block may coexist (on overlap the charge wins).
+2. The block starts at the next occurrence of the given local time (today if still ahead
+   of the current quarter, otherwise tomorrow). The switch `manual_plan_repeat`
+   (default **off**) decides what happens then: off = one-shot — the start is anchored
+   (persisted in the store as `manual_plan_anchors`) when the block is first seen, the
+   block fires once, and is consumed after its window has passed (changing the block
+   re-anchors it); on = the block repeats daily until cancelled or replaced.
+   A button `manual_plan_cancel` resets all six numbers to 0 and clears the anchors
+   (cancel all).
+3. In `_async_experimental_quarter_plan` every plan slot inside a manual block is forced
+   to max power — charge as grid charge (`power_w = -10000`, `charge_source = "grid"`),
+   discharge as export (`power_w = +10000`, `discharge_mode = "export"`,
+   `export_below_reserve_ok = true`, still bounded by the minimum SOC at execution via
+   `current_plan_dispatch`). The freeze/annotation logic skips re-deriving the mode for
+   these slots, the predicted SOC trajectory is recomputed over the overridden powers,
+   and the active blocks are exposed in the plan attribute `manual_plan_blocks`. Any
+   change of the six numbers triggers an immediate replan.
+
+**Tests:** `tests/test_manual_plan.py`.

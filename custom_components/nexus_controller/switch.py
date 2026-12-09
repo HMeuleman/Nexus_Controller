@@ -23,6 +23,7 @@ from .const import (
     SET_CAPACITY_CORRECTION,
     SET_CONTROL_ENABLED,
     SET_EXPORT_INCLUDES_TAX,
+    SET_MANUAL_PLAN_REPEAT,
     SET_PLANNER_OVERRIDE,
     SET_POWERSAVE_ENABLED,
     SET_SOLAR_ML_PLANNER,
@@ -49,6 +50,7 @@ async def async_setup_entry(
             NexusPowerSaveSwitch(coordinator),
             NexusManualSwitch(coordinator, MANUAL_CHARGE, "charge"),
             NexusManualSwitch(coordinator, MANUAL_DISCHARGE, "discharge"),
+            NexusManualPlanRepeatSwitch(coordinator),
             NexusDebugSnapshotSwitch(coordinator),
         ]
     )
@@ -230,6 +232,23 @@ class NexusExportTaxSwitch(_NexusSwitch, RestoreEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Value exported energy without taxes."""
+        self.coordinator.set_setting(self._key, False)
+        self.async_write_ha_state()
+
+
+class NexusManualPlanRepeatSwitch(_NexusSwitch):
+    """Repeat the manual plan blocks daily instead of firing them once (§10.30)."""
+
+    _key = SET_MANUAL_PLAN_REPEAT
+    _attr_entity_category = EntityCategory.CONFIG
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Repeat manual blocks daily at their start time."""
+        self.coordinator.set_setting(self._key, True)
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Fire each manual block once at its next occurrence, then consume it."""
         self.coordinator.set_setting(self._key, False)
         self.async_write_ha_state()
 

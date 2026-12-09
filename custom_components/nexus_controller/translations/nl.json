@@ -153,6 +153,12 @@
       "writedown_percent_per_day": {"name": "Afschrijving: percentage van het verschil per dag (0 = uit)"},
       "min_discharge_soc": {"name": "Minimale SOC om te ontladen"},
       "manual_timeout_min": {"name": "Time-out handmatige bediening"},
+      "manual_plan_charge_hour": {"name": "Handmatig plan laden: startuur"},
+      "manual_plan_charge_minute": {"name": "Handmatig plan laden: startkwartier (00/15/30/45)"},
+      "manual_plan_charge_quarters": {"name": "Handmatig plan laden: aantal kwartieren (0 = uit)"},
+      "manual_plan_discharge_hour": {"name": "Handmatig plan ontladen: startuur"},
+      "manual_plan_discharge_minute": {"name": "Handmatig plan ontladen: startkwartier (00/15/30/45)"},
+      "manual_plan_discharge_quarters": {"name": "Handmatig plan ontladen: aantal kwartieren (0 = uit)"},
       "earned_total": {"name": "Batterij verdiend totaal"},
       "cycles_total": {"name": "Batterijcycli totaal"},
       "stored_energy_value": {"name": "Waarde opgeslagen energie"}
@@ -164,9 +170,13 @@
     "solar_ml_planner_enabled": {"name": "Gebruik ML zonne-uurverwachting in planner"},
       "manual_charge": {"name": "Handmatig maximaal laden"},
       "manual_discharge": {"name": "Handmatig maximaal ontladen"},
+      "manual_plan_repeat": {"name": "Handmatige planblokken dagelijks herhalen"},
       "export_includes_tax": {"name": "Teruglevering vergoed incl. belasting"},
       "capacity_correction_enabled": {"name": "Automatische batterijcapaciteitscorrectie"},
       "debug_snapshot": {"name": "Maak debug-snapshot (laatste N uur)"}
+    },
+    "button": {
+      "manual_plan_cancel": {"name": "Annuleer alle handmatige planblokken"}
     }
   }
 }

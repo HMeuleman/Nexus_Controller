@@ -69,6 +69,28 @@ SET_WRITEDOWN_RATE: Final = "writedown_percent_per_day"
 SET_MANUAL_TIMEOUT: Final = "manual_timeout_min"
 MANUAL_CHARGE: Final = "manual_charge"
 MANUAL_DISCHARGE: Final = "manual_discharge"
+# Fixed manual plan block (§10.30): one charge and one discharge block, each defined by
+# a start hour, a start minute (snapped to 00/15/30/45) and a number of quarters.
+# Quarters = 0 means no block of that direction; a new block of the same direction
+# replaces the old one, charge and discharge blocks may coexist.
+SET_MANUAL_PLAN_CHARGE_HOUR: Final = "manual_plan_charge_hour"
+SET_MANUAL_PLAN_CHARGE_MINUTE: Final = "manual_plan_charge_minute"
+SET_MANUAL_PLAN_CHARGE_QUARTERS: Final = "manual_plan_charge_quarters"
+SET_MANUAL_PLAN_DISCHARGE_HOUR: Final = "manual_plan_discharge_hour"
+SET_MANUAL_PLAN_DISCHARGE_MINUTE: Final = "manual_plan_discharge_minute"
+SET_MANUAL_PLAN_DISCHARGE_QUARTERS: Final = "manual_plan_discharge_quarters"
+MANUAL_PLAN_SETTING_KEYS: Final = (
+    SET_MANUAL_PLAN_CHARGE_HOUR,
+    SET_MANUAL_PLAN_CHARGE_MINUTE,
+    SET_MANUAL_PLAN_CHARGE_QUARTERS,
+    SET_MANUAL_PLAN_DISCHARGE_HOUR,
+    SET_MANUAL_PLAN_DISCHARGE_MINUTE,
+    SET_MANUAL_PLAN_DISCHARGE_QUARTERS,
+)
+MANUAL_PLAN_CANCEL: Final = "manual_plan_cancel"
+# §10.30: when on, a manual block repeats daily at its start time; when off (default)
+# it fires once at the next occurrence and is consumed afterwards.
+SET_MANUAL_PLAN_REPEAT: Final = "manual_plan_repeat"
 SET_DISCHARGE_OFFSET: Final = "discharge_offset_w"
 SET_EXPORT_INCLUDES_TAX: Final = "export_includes_tax"
 SET_CONTROL_ENABLED: Final = "control_enabled"
@@ -145,6 +167,13 @@ SETTING_DEFAULTS: Final[dict[str, float | bool]] = {
     SET_WRITEDOWN_SOC: 50.0,
     SET_WRITEDOWN_RATE: 33.0,
     SET_MANUAL_TIMEOUT: 30.0,
+    SET_MANUAL_PLAN_CHARGE_HOUR: 0.0,
+    SET_MANUAL_PLAN_CHARGE_MINUTE: 0.0,
+    SET_MANUAL_PLAN_CHARGE_QUARTERS: 0.0,
+    SET_MANUAL_PLAN_DISCHARGE_HOUR: 0.0,
+    SET_MANUAL_PLAN_DISCHARGE_MINUTE: 0.0,
+    SET_MANUAL_PLAN_DISCHARGE_QUARTERS: 0.0,
+    SET_MANUAL_PLAN_REPEAT: False,
     SET_EXPORT_INCLUDES_TAX: False,
     SET_CONTROL_ENABLED: False,
     SET_PLANNER_OVERRIDE: True,

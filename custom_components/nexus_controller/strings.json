@@ -147,6 +147,12 @@
       "writedown_percent_per_day": {"name": "Write-down: percent of the gap per day (0 = off)"},
       "min_discharge_soc": {"name": "Minimum SOC to allow discharge"},
       "manual_timeout_min": {"name": "Manual override timeout"},
+      "manual_plan_charge_hour": {"name": "Manual plan charge: start hour"},
+      "manual_plan_charge_minute": {"name": "Manual plan charge: start quarter (00/15/30/45)"},
+      "manual_plan_charge_quarters": {"name": "Manual plan charge: number of quarters (0 = off)"},
+      "manual_plan_discharge_hour": {"name": "Manual plan discharge: start hour"},
+      "manual_plan_discharge_minute": {"name": "Manual plan discharge: start quarter (00/15/30/45)"},
+      "manual_plan_discharge_quarters": {"name": "Manual plan discharge: number of quarters (0 = off)"},
       "earned_total": {"name": "Battery earned total"},
       "cycles_total": {"name": "Battery cycles total"},
       "stored_energy_value": {"name": "Value of stored energy"}
@@ -158,9 +164,13 @@
     "solar_ml_planner_enabled": {"name": "Use ML solar hourly forecast in planner"},
       "manual_charge": {"name": "Manual maximum charge"},
       "manual_discharge": {"name": "Manual maximum discharge"},
+      "manual_plan_repeat": {"name": "Repeat manual plan blocks daily"},
       "export_includes_tax": {"name": "Exported energy paid including tax"},
       "capacity_correction_enabled": {"name": "Auto battery capacity correction"},
       "debug_snapshot": {"name": "Make debug snapshot (last N hours)"}
+    },
+    "button": {
+      "manual_plan_cancel": {"name": "Cancel all manual plan blocks"}
     }
   }
 }
