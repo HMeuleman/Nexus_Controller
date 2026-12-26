@@ -41,15 +41,11 @@ DEMAND_EXCLUDE_KEYS: Final = (
 
 # Legacy config keys, only read to seed the new setting entities.
 LEGACY_PHASE_HEADROOM: Final = "phase_headroom_watts"
-LEGACY_CHARGE_PRICE_BELOW: Final = "charge_price_below"
-LEGACY_DISCHARGE_PRICE_ABOVE: Final = "discharge_price_above"
 LEGACY_MIN_MARGIN: Final = "min_margin_eur_kwh"
 LEGACY_CYCLE_COST: Final = "cycle_cost_eur_kwh"
 
 # Runtime settings, exposed as number/switch entities instead of config options.
 SET_RESERVED_ROOM: Final = "reserved_room_w"
-SET_MAX_CHARGE_PRICE: Final = "max_charge_price"
-SET_DISCHARGE_PRICE_ABOVE: Final = "discharge_price_above"
 SET_MIN_EARNINGS: Final = "min_earnings_per_kwh"
 SET_TAX: Final = "tax_per_kwh"
 SET_PID_KP: Final = "pid_kp"
@@ -62,7 +58,6 @@ SET_NOM_CHARGE_MIN_SURPLUS_W: Final = "nom_charge_min_surplus_w"
 SET_NOM_DISCHARGE_MIN_DEMAND_W: Final = "nom_discharge_min_demand_w"
 SET_MIN_DISCHARGE_SOC: Final = "min_discharge_soc"
 SET_DIRECTION_DELAY: Final = "direction_delay_s"
-SET_SOLAR_BLOCK: Final = "solar_block_discharge_w"
 SET_WRITEDOWN_WAIT: Final = "writedown_wait_h"
 SET_WRITEDOWN_SOC: Final = "writedown_min_soc"
 SET_WRITEDOWN_RATE: Final = "writedown_percent_per_day"
@@ -94,7 +89,6 @@ SET_MANUAL_PLAN_REPEAT: Final = "manual_plan_repeat"
 SET_DISCHARGE_OFFSET: Final = "discharge_offset_w"
 SET_EXPORT_INCLUDES_TAX: Final = "export_includes_tax"
 SET_CONTROL_ENABLED: Final = "control_enabled"
-SET_PLANNER_OVERRIDE: Final = "planner_override_enabled"
 SET_POWERSAVE_ENABLED: Final = "powersave_enabled"
 SET_SOLAR_ML_PLANNER: Final = "solar_ml_planner_enabled"
 SET_CAPACITY_CORRECTION: Final = "capacity_correction_enabled"
@@ -146,8 +140,6 @@ DEFAULT_FUSE_LIMIT_A: Final = 25
 # Min earnings default is 0.06 EUR/kWh (the former margin 0.12 + wear 0.08 = 0.20 was too strict).
 SETTING_DEFAULTS: Final[dict[str, float | bool]] = {
     SET_RESERVED_ROOM: 500.0,
-    SET_MAX_CHARGE_PRICE: 0.15,
-    SET_DISCHARGE_PRICE_ABOVE: 0.0,
     SET_MIN_EARNINGS: 0.06,
     SET_TAX: 0.11,
     # Conservative until tuned on the real inverter: the offline sim assumed an ideal plant.
@@ -162,7 +154,6 @@ SETTING_DEFAULTS: Final[dict[str, float | bool]] = {
     SET_DISCHARGE_OFFSET: 50.0,
     SET_MIN_DISCHARGE_SOC: 10.0,
     SET_DIRECTION_DELAY: 75.0,
-    SET_SOLAR_BLOCK: 10_000.0,
     SET_WRITEDOWN_WAIT: 24.0,
     SET_WRITEDOWN_SOC: 50.0,
     SET_WRITEDOWN_RATE: 33.0,
@@ -176,7 +167,6 @@ SETTING_DEFAULTS: Final[dict[str, float | bool]] = {
     SET_MANUAL_PLAN_REPEAT: False,
     SET_EXPORT_INCLUDES_TAX: False,
     SET_CONTROL_ENABLED: False,
-    SET_PLANNER_OVERRIDE: True,
     SET_POWERSAVE_ENABLED: False,
     SET_SOLAR_ML_PLANNER: True,
     SET_CAPACITY_CORRECTION: True,
@@ -208,11 +198,9 @@ CAPACITY_SAMPLE_MIN_DISCHARGE_KWH: Final = 0.5
 # Bump when the sample definition changes; the persisted factor is reset to 1.0 once.
 CAPACITY_SAMPLE_VERSION: Final = 2
 ONE_WAY_EFFICIENCY: Final = 0.97
-ROUND_TRIP_EFFICIENCY: Final = ONE_WAY_EFFICIENCY**2
 PID_INTEGRAL_LIMIT_WS: Final = 5_000.0
 PID_FILTER_ALPHA: Final = 1.0
 DEFAULT_SAMPLE_INTERVAL_S: Final = 10.0
-MIN_CHARGE_POWER_W: Final = 500.0
 STORAGE_VERSION: Final = 1
 EXPORT_RESERVE_SOC_PCT: Final = 30.0
 MIN_SOC_PCT: Final = 7.0
@@ -241,7 +229,6 @@ SENSOR_ENTITIES: Final = (
     "cycles_today",
     "earned_today",
     "sample_interval",
-    "discharge_threshold",
     "solar_surplus_forecast",
     "control_mode",
     "control_power",
@@ -262,15 +249,11 @@ ENTITY_LABELS: Final = {
     "price_forecast_points": ("price_forecast_points", None),
     "forecast_lowest_price": ("forecast_lowest_price", "€/kWh"),
     "forecast_highest_price": ("forecast_highest_price", "€/kWh"),
-    "shadow_mode": ("shadow_mode", None),
-    "shadow_power": ("shadow_power", "W"),
-    "shadow_reason": ("shadow_reason", None),
     "price_tax_free": ("price_tax_free", "€/kWh"),
     "tax_used": ("tax_used", "€/kWh"),
     "cycles_today": ("cycles_today", "cycles"),
     "earned_today": ("earned_today", "EUR"),
     "sample_interval": ("sample_interval", "s"),
-    "discharge_threshold": ("discharge_threshold", "€/kWh"),
     "solar_surplus_forecast": ("solar_surplus_forecast", "kWh"),
     "control_mode": ("control_mode", None),
     "control_power": ("control_power", "W"),
@@ -299,7 +282,6 @@ ENTITY_PRECISION: Final = {
     "planned_profit": 3,
     "planned_power_now": 0,
     "sample_interval": 1,
-    "discharge_threshold": 3,
     "solar_surplus_forecast": 1,
     "demand_forecast": 2,
     "heatpump_forecast": 2,

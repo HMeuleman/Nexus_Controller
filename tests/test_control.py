@@ -6,9 +6,7 @@ from custom_components.nexus_controller.control import (
     PIDMemory,
     PIDTuning,
     simulate_closed_loop_step,
-    simulate_dispatch_cycle,
 )
-from custom_components.nexus_controller.dispatch import DEFAULT_DISPATCH_SETTINGS
 
 
 def tuning(
@@ -180,44 +178,3 @@ def test_missing_measurements_or_denied_permission_fail_idle(
     assert result.memory == PIDMemory()
 
 
-def test_high_price_dispatch_uses_pid_after_decision_layer_permission():
-    """The high-price decision grants direction; PID sizes from actual battery output."""
-    result = simulate_dispatch_cycle(
-        phase_imports_w=(50, 50, 50),
-        battery_soc_pct=50,
-        electricity_price=0.35,
-        pv_power_w=0,
-        actual_charge_power_w=0,
-        actual_discharge_power_w=850,
-        max_charge_power_w=1000,
-        max_discharge_power_w=1000,
-        interval_seconds=1,
-        tuning=tuning(kp_discharge=0.5),
-    )
-
-    assert (result.plan.mode, result.plan.power_w) == ("discharge", 925)
-
-
-def test_low_price_grid_charge_is_a_separate_pid_interlock_action():
-    """Cheap grid charging uses its own proposal and clears main-loop PID memory."""
-    result = simulate_dispatch_cycle(
-        phase_imports_w=(200, 200, 200),
-        battery_soc_pct=50,
-        electricity_price=0.15,
-        pv_power_w=0,
-        actual_charge_power_w=0,
-        actual_discharge_power_w=0,
-        max_charge_power_w=900,
-        max_discharge_power_w=900,
-        interval_seconds=1,
-        tuning=tuning(kp_charge=0.9),
-        memory=PIDMemory(active_mode="discharge", integral_error_ws=400),
-        settings=DEFAULT_DISPATCH_SETTINGS,
-    )
-
-    assert (result.plan.mode, result.plan.power_w, result.plan.reason) == (
-        "charge",
-        900,
-        "low_price_charge",
-    )
-    assert result.memory == PIDMemory()

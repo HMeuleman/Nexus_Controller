@@ -23,7 +23,6 @@ from custom_components.nexus_controller.const import (
     CONF_INVERTER_POWER,
     SET_CONTROL_ENABLED,
     SET_MIN_EARNINGS,
-    SET_PLANNER_OVERRIDE,
     SET_POWERSAVE_COOLDOWN,
     SET_POWERSAVE_ENABLED,
     SET_POWERSAVE_INTERVAL,
@@ -673,12 +672,10 @@ def test_one_fresh_phase_report_keeps_powersave_measurements_fresh(monkeypatch):
     assert details["measurements"][CONF_GRID_POWER_L3]["fresh"] is True
 
 
-@pytest.mark.parametrize("condition", ["planner", "control", "manual"])
+@pytest.mark.parametrize("condition", ["control", "manual"])
 def test_integration_fails_on_when_not_safe_to_power_off(monkeypatch, condition):
     coordinator, _, _, step = integration_coordinator(monkeypatch, inverter="off")
-    if condition == "planner":
-        coordinator.settings[SET_PLANNER_OVERRIDE] = False
-    elif condition == "control":
+    if condition == "control":
         coordinator.settings[SET_CONTROL_ENABLED] = False
     else:
         coordinator._manual_mode = "charge"
@@ -896,8 +893,6 @@ def test_main_control_loop_skips_writes_while_inverter_is_not_ready():
         _track=lambda *args: None,
         _read_solar=lambda data, now: 0.0,
         sample_estimator=SimpleNamespace(interval_s=10),
-        _discharge_threshold=lambda: 0.0,
-        _plan=lambda *args: DispatchPlan("charge", 1000, "planned_grid_charge"),
         _async_powersave_step=AsyncMock(return_value=False),
         _async_control=AsyncMock(),
         _schedule_experimental_quarter_plan=MagicMock(),

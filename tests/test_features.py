@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from custom_components.nexus_controller.charging import inverter_efficiency, plan_net_charge
+from custom_components.nexus_controller.charging import inverter_efficiency
 from custom_components.nexus_controller.const import (
     CONF_SOLAR_HOURLY_TODAY,
     CONF_SOLAR_HOURLY_TOMORROW,
@@ -24,80 +24,11 @@ from custom_components.nexus_controller.solar_history import SolarHistory
 from custom_components.nexus_controller.tracker import BatteryTracker
 from custom_components.nexus_controller.utils import parse_energy_kwh, parse_forecast_tax
 
-PLAN = {
-    "slot_hours": 1.0,
-    "min_earnings_eur_kwh": 0.20,
-    "max_power_w": 10000.0,
-    "discharge_power_w": 1000.0,
-    "min_power_w": 500.0,
-}
-
 
 def test_efficiency_is_fixed_for_power_and_source():
     for power in (100, 500, 1500, 6000, 10000, -5000):
         assert inverter_efficiency(power) == pytest.approx(0.97)
         assert inverter_efficiency(power, pv_share=1.0) == pytest.approx(0.97)
-
-
-def test_charge_power_fills_headroom_at_fixed_efficiency():
-    prices = [0.10, 0.10, 0.10, 0.60, 0.60, 0.60]
-
-    plan = plan_net_charge(prices_eur_kwh=prices, headroom_kwh=10.0, **PLAN)
-
-    assert plan.charge
-    assert plan.slots == 3
-    assert plan.power_w == pytest.approx(10_000 / (3 * 0.97))
-    assert plan.round_trip == pytest.approx(0.97**2)
-
-
-def test_house_and_untaxed_export_use_the_same_efficiency():
-    prices = [0.3486, 0.5577, 0.52, 0.50, 0.45]
-    plan = {**PLAN, "discharge_power_w": 500.0, "min_earnings_eur_kwh": 0.15}
-
-    house_only = plan_net_charge(prices_eur_kwh=prices, headroom_kwh=5.0, **plan)
-    with_export = plan_net_charge(
-        prices_eur_kwh=prices, headroom_kwh=5.0, export_tax_eur_kwh=0.0, **plan
-    )
-
-    assert house_only.charge
-    assert with_export.charge
-    assert with_export.power_w == pytest.approx(house_only.power_w)
-    assert with_export.round_trip == pytest.approx(house_only.round_trip)
-
-
-def test_expensive_current_slot_does_not_charge():
-    prices = [0.60, 0.10, 0.10, 0.10, 0.60]
-
-    plan = plan_net_charge(prices_eur_kwh=prices, headroom_kwh=3.0, **PLAN)
-
-    assert not plan.charge
-
-
-def test_no_charge_without_enough_spread():
-    prices = [0.20, 0.22, 0.25, 0.24]
-
-    assert not plan_net_charge(prices_eur_kwh=prices, headroom_kwh=5.0, **PLAN).charge
-
-
-def test_partial_fill_uses_full_power_in_the_profitable_slot_only():
-    prices = [0.10, 0.50, 0.60, 0.70]
-
-    plan = plan_net_charge(prices_eur_kwh=prices, headroom_kwh=15.0, **PLAN)
-
-    assert plan.charge
-    assert plan.power_w <= 10000
-
-
-def test_unfinished_current_slot_increases_charge_power():
-    prices = [0.10, 0.10, 0.10, 0.60, 0.60, 0.60]
-    full = plan_net_charge(prices_eur_kwh=prices, headroom_kwh=6.0, **PLAN)
-    late = plan_net_charge(
-        prices_eur_kwh=prices, headroom_kwh=6.0, first_slot_remaining=0.25, **PLAN
-    )
-
-    assert late.charge
-    assert late.slots == full.slots
-    assert late.power_w > full.power_w
 
 
 def test_tracker_counts_cycles_per_soc_gain_and_resets_daily():

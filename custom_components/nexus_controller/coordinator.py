@@ -74,9 +74,7 @@ from .const import (
     EXPORT_RESERVE_SOC_PCT,
     EXPORT_TAX_AUTO_OFF_DATE,
     INPUT_SENSOR_ENTITIES,
-    LEGACY_CHARGE_PRICE_BELOW,
     LEGACY_CYCLE_COST,
-    LEGACY_DISCHARGE_PRICE_ABOVE,
     LEGACY_MIN_MARGIN,
     LEGACY_PHASE_HEADROOM,
     MANUAL_PLAN_SETTING_KEYS,
@@ -86,13 +84,11 @@ from .const import (
     PID_FILTER_ALPHA,
     PID_INTEGRAL_LIMIT_WS,
     PV_POWER_ENTITIES,
-    ROUND_TRIP_EFFICIENCY,
     SET_CAPACITY_CORRECTION,
     SET_CONTROL_ENABLED,
     SET_DEBUG_SNAPSHOT_HOURS,
     SET_DIRECTION_DELAY,
     SET_DISCHARGE_OFFSET,
-    SET_DISCHARGE_PRICE_ABOVE,
     SET_EXPORT_INCLUDES_TAX,
     SET_MANUAL_PLAN_CHARGE_HOUR,
     SET_MANUAL_PLAN_CHARGE_MINUTE,
@@ -102,7 +98,6 @@ from .const import (
     SET_MANUAL_PLAN_DISCHARGE_QUARTERS,
     SET_MANUAL_PLAN_REPEAT,
     SET_MANUAL_TIMEOUT,
-    SET_MAX_CHARGE_PRICE,
     SET_MIN_CONTROL_POWER,
     SET_MIN_DISCHARGE_SOC,
     SET_MIN_EARNINGS,
@@ -115,7 +110,6 @@ from .const import (
     SET_PID_STOP_ERROR,
     SET_PLAN_FREEZE_QUARTERS,
     SET_PLAN_INTERVAL_S,
-    SET_PLANNER_OVERRIDE,
     SET_POWERSAVE_COOLDOWN,
     SET_POWERSAVE_DURATION,
     SET_POWERSAVE_ENABLED,
@@ -123,7 +117,6 @@ from .const import (
     SET_POWERSAVE_LEAD,
     SET_POWERSAVE_MIN_SOC,
     SET_RESERVED_ROOM,
-    SET_SOLAR_BLOCK,
     SET_SOLAR_ML_PLANNER,
     SET_TAX,
     SET_WRITEDOWN_RATE,
@@ -140,8 +133,7 @@ from .demand import (
     parse_temperatures,
     temperature_at,
 )
-from .dispatch import DispatchPlan, DispatchSettings
-from .net_charge import ExportSettings, NetChargeSettings
+from .dispatch import DispatchPlan
 from .powersave import PowerSaveMemory, PowerSaveSettings, decide_powersave, schedule_window
 from .quarter_planner import (
     current_plan_dispatch,
@@ -151,7 +143,6 @@ from .quarter_planner import (
     slot_action,
 )
 from .sample_rate import SampleIntervalEstimator
-from .shadow import ShadowSettings, infer_slot_hours, propose_shadow_action
 from .solar import (
     daylight_hours,
     hourly_forecast_quarters,
@@ -466,8 +457,6 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
 
         for key, legacy_key in (
             (SET_RESERVED_ROOM, LEGACY_PHASE_HEADROOM),
-            (SET_MAX_CHARGE_PRICE, LEGACY_CHARGE_PRICE_BELOW),
-            (SET_DISCHARGE_PRICE_ABOVE, LEGACY_DISCHARGE_PRICE_ABOVE),
         ):
             if (value := number(legacy_key)) is not None:
                 settings[key] = value
@@ -671,17 +660,6 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             self._control_status = "disabled"
             await self.async_refresh()
 
-    async def async_set_planner_override(self, enabled: bool) -> None:
-        """Change the planner routing without enabling battery control."""
-        was_enabled = bool(self.settings.get(SET_PLANNER_OVERRIDE, False))
-        self.settings[SET_PLANNER_OVERRIDE] = enabled
-        if enabled and not was_enabled:
-            self._quarter_refresh_pending = True
-        elif not enabled:
-            self._quarter_refresh_pending = False
-        self._controlled_samples = self._grid_samples - 1
-        await self.async_refresh()
-
     async def async_set_powersave(self, enabled: bool) -> None:
         """Enable optional inverter powersave without enabling battery control."""
         entity_id = self.configured_entity_id(CONF_INVERTER_POWER)
@@ -827,14 +805,12 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         self._maybe_auto_disable_export_tax(now)
         self._read_prices(data, now)
         self._track(data, now, phases, battery_power)
-        solar_fill = self._read_solar(data, now)
+        self._read_solar(data, now)
         data["sample_interval"] = self.sample_estimator.interval_s
-        data["discharge_threshold"] = self._discharge_threshold()
 
-        plan = self._plan(data, now, battery_power, solar_fill)
         inverter_ready = await self._async_powersave_step(data, now, phases, battery_power, limits)
         if inverter_ready:
-            await self._async_control(data, plan, phases, battery_power, limits)
+            await self._async_control(data, phases, battery_power, limits)
         else:
             data["control_mode"] = "idle"
             data["control_power"] = 0.0
@@ -2279,83 +2255,6 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         data["solar_surplus_forecast"] = surplus
         return surplus or 0.0
 
-    def _plan(
-        self,
-        data: dict[str, float | str | None],
-        now: datetime,
-        battery_power: float | None,
-        solar_fill: float,
-    ) -> DispatchPlan:
-        """Return the strategy's proposed action and publish it as the shadow proposal."""
-        if battery_power is None:
-            data["shadow_mode"] = "idle"
-            data["shadow_power"] = None
-            data["shadow_reason"] = "battery_power_not_configured"
-            return DispatchPlan("idle", 0.0, "battery_power_not_configured")
-
-        upcoming_points = [(start, price) for start, price in self.price_forecast if start > now]
-        slot_hours = infer_slot_hours([start for start, _ in upcoming_points])
-        remaining = 1.0
-        if upcoming_points:
-            remaining = (upcoming_points[0][0] - now).total_seconds() / (slot_hours * 3600)
-        horizon_end = now + timedelta(hours=24)
-        phases = tuple(data.get(key) for key in PHASE_POWER_ENTITIES)
-        load = sum(phases) + battery_power if None not in phases else None  # type: ignore[arg-type]
-        plan = propose_shadow_action(
-            phase_imports_w=phases,  # type: ignore[arg-type]
-            battery_power_w=battery_power,
-            soc_pct=data.get(CONF_BATTERY_SOC),  # type: ignore[arg-type]
-            price=data.get(CONF_ELECTRICITY_PRICE),  # type: ignore[arg-type]
-            pv_power_w=data.get(PV_POWER_ENTITIES[0]),  # type: ignore[arg-type]
-            upcoming_prices=[price for start, price in upcoming_points if start <= horizon_end],
-            slot_hours=slot_hours,
-            fuse_limit_amps=self._number(CONF_FUSE_LIMIT, DEFAULT_FUSE_LIMIT_A),
-            phase_headroom_w=float(self.settings[SET_RESERVED_ROOM]),
-            settings=self._shadow_settings(float(data.get("tax_used") or 0.0)),  # type: ignore[arg-type]
-            solar_fill_kwh=solar_fill,
-            first_slot_remaining=remaining,
-            expected_discharge_w=max(load or 0.0, 500.0),
-            stored_value_eur_kwh=self.tracker.state.stored_value,
-        )
-        data["shadow_mode"] = plan.mode
-        data["shadow_power"] = plan.power_w
-        data["shadow_reason"] = plan.reason
-        return plan
-
-    def _discharge_threshold(self) -> float:
-        """Price from which stored energy is worth spending: its cost plus desired earnings."""
-        threshold = self.tracker.state.stored_value + float(self.settings[SET_MIN_EARNINGS])
-        floor = float(self.settings[SET_DISCHARGE_PRICE_ABOVE])
-        # Dispatch requires the discharge threshold to stay above the charge threshold.
-        return max(threshold, floor, float(self.settings[SET_MAX_CHARGE_PRICE]) + 0.01)
-
-    def _shadow_settings(self, tax: float) -> ShadowSettings:
-        """Build strategy settings; min earnings already includes any battery wear."""
-        earnings = float(self.settings[SET_MIN_EARNINGS])
-        export_tax = 0.0 if self.settings[SET_EXPORT_INCLUDES_TAX] else tax
-        return ShadowSettings(
-            dispatch=DispatchSettings(
-                charge_price_below=float(self.settings[SET_MAX_CHARGE_PRICE]),
-                discharge_price_above=self._discharge_threshold(),
-                min_soc_pct=float(self.settings[SET_MIN_DISCHARGE_SOC]),
-                max_soc_pct=100.0,
-                solar_inhibit_discharge_above_w=float(self.settings[SET_SOLAR_BLOCK]),
-            ),
-            net_charge=NetChargeSettings(earnings, ROUND_TRIP_EFFICIENCY, MAX_BATTERY_POWER_W),
-            export=ExportSettings(
-                earnings,
-                ROUND_TRIP_EFFICIENCY,
-                export_tax,
-                0.0,
-                _export_reserve_soc(
-                    float(self.settings[SET_MIN_DISCHARGE_SOC]),
-                    bool(self.settings[SET_EXPORT_INCLUDES_TAX]),
-                ),
-                MAX_BATTERY_POWER_W,
-            ),
-            capacity_kwh=self.effective_capacity_kwh,
-        )
-
     def _tuning(self) -> PIDTuning:
         """PID settings; the proportional step shrinks for meters faster than the reference."""
         scale = min(1.0, self.sample_estimator.interval_s / GAIN_REFERENCE_INTERVAL_S)
@@ -2378,12 +2277,11 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
     async def _async_control(
         self,
         data: dict[str, float | str | None],
-        plan: DispatchPlan,
         phases: tuple,
         battery_power: float | None,
         limits: tuple[float | None, float | None],
     ) -> None:
-        """Turn the plan into a command when control is enabled and a fresh grid sample exists."""
+        """Turn the quarter plan into a command when control is enabled and samples are fresh."""
         data["control_mode"] = "idle"
         data["control_power"] = 0.0
         if self._manual_mode and time.monotonic() >= self._manual_until:
@@ -2391,9 +2289,8 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         if not self.settings[SET_CONTROL_ENABLED] and self._manual_mode is None:
             data["control_status"] = self._control_status if self._control_was_on else "disabled"
             return
-        planner_active = self._manual_mode is None and self.settings.get(
-            SET_PLANNER_OVERRIDE, False
-        )
+        # §10.31: the quarter planner is the only strategy; no fallback remains.
+        planner_active = self._manual_mode is None
         watchdog_plan = None
         if self._controlled_samples == self._grid_samples:
             if planner_active and self._control_was_on:
@@ -2410,10 +2307,9 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         self._controlled_samples = self._grid_samples
         self._control_was_on = True
 
-        if planner_active:
-            plan = watchdog_plan or self._planner_action(
-                data, dt_util.utcnow(), phases, battery_power, limits
-            )
+        plan = watchdog_plan or self._planner_action(
+            data, dt_util.utcnow(), phases, battery_power, limits
+        )
         command = plan
         status = "ok"
         if self._manual_mode:
@@ -2472,7 +2368,6 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         except ActuatorError as err:
             _LOGGER.error("Battery control stopped: %s", err)
             self.settings[SET_CONTROL_ENABLED] = False
-            self.settings[SET_PLANNER_OVERRIDE] = False
             self._quarter_refresh_pending = False
             self._manual_mode = None
             await self._async_release()
@@ -2599,9 +2494,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             state.state == "on" if state is not None and state.state in ("on", "off") else None
         )
         enabled = bool(self.settings[SET_POWERSAVE_ENABLED])
-        planner_enabled = bool(
-            self.settings[SET_PLANNER_OVERRIDE] and self.settings[SET_CONTROL_ENABLED]
-        )
+        planner_enabled = bool(self.settings[SET_CONTROL_ENABLED])
 
         known = getattr(self, "_powersave_inverter_known", False)
         if inverter_on is not None:

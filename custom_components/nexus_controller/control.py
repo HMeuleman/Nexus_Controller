@@ -5,13 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from .dispatch import (
-    DEFAULT_DISPATCH_SETTINGS,
-    DispatchMode,
-    DispatchPlan,
-    DispatchSettings,
-    plan_battery_dispatch,
-)
+from .dispatch import DispatchMode, DispatchPlan
 
 
 @dataclass(frozen=True)
@@ -46,61 +40,6 @@ class PIDStepResult:
 
     plan: DispatchPlan
     memory: PIDMemory
-
-
-def simulate_dispatch_cycle(
-    *,
-    phase_imports_w: tuple[float | None, float | None, float | None],
-    battery_soc_pct: float | None,
-    electricity_price: float | None,
-    pv_power_w: float | None,
-    actual_charge_power_w: float | None,
-    actual_discharge_power_w: float | None,
-    max_charge_power_w: float | None,
-    max_discharge_power_w: float | None,
-    interval_seconds: float,
-    tuning: PIDTuning,
-    settings: DispatchSettings = DEFAULT_DISPATCH_SETTINGS,
-    memory: PIDMemory | None = None,
-) -> PIDStepResult:
-    """Simulate permission arbitration followed by the allowed closed-loop step.
-
-    Cheap-price grid charging is returned as a separate direct proposal; it does
-    not run the fast PID loop. This mirrors the separate net-charge module in the
-    reference EMS. No Home Assistant calls or inverter writes are made.
-    """
-    memory = memory or PIDMemory()
-    decision = plan_battery_dispatch(
-        phase_imports_w=phase_imports_w,
-        battery_soc_pct=battery_soc_pct,
-        electricity_price=electricity_price,
-        pv_power_w=pv_power_w,
-        max_charge_power_w=max_charge_power_w,
-        max_discharge_power_w=max_discharge_power_w,
-        settings=settings,
-    )
-
-    actual_measurements = (actual_charge_power_w, actual_discharge_power_w)
-    if any(value is None or not math.isfinite(value) for value in actual_measurements):
-        return _idle_result("actual_battery_power_unavailable")
-
-    if decision.mode == "idle":
-        return PIDStepResult(decision, PIDMemory())
-    if decision.reason == "low_price_charge":
-        return PIDStepResult(decision, PIDMemory())
-
-    net_import_w = sum(phase for phase in phase_imports_w if phase is not None)
-    return simulate_closed_loop_step(
-        net_import_w=net_import_w,
-        actual_charge_power_w=actual_charge_power_w,
-        actual_discharge_power_w=actual_discharge_power_w,
-        permitted_mode=decision.mode,
-        max_charge_power_w=max_charge_power_w,
-        max_discharge_power_w=max_discharge_power_w,
-        interval_seconds=interval_seconds,
-        tuning=tuning,
-        memory=memory,
-    )
 
 
 def simulate_closed_loop_step(

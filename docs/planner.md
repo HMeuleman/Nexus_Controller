@@ -1215,3 +1215,28 @@ interfere with it.
    change of the six numbers triggers an immediate replan.
 
 **Tests:** `tests/test_manual_plan.py`.
+
+### 10.31 Quarter planner is the only strategy — fallback "shadow" strategy and Planner switch removed — **IMPLEMENTED** (v0.9.0)
+
+**Why (user, 2026-12-12):** only the quarter planner should remain; the planner must no longer
+be switchable off, and all fallback code (and its sensors/settings) is removed.
+
+**Removed:**
+
+- Switch `planner_override_enabled` (`NexusPlannerSwitch`, `SET_PLANNER_OVERRIDE`,
+  `async_set_planner_override`); `_async_control` always uses `_planner_action` when no manual
+  override is running.
+- Modules `shadow.py`, `net_charge.py` (deleted); `dispatch.py` reduced to `DispatchPlan`/
+  `DispatchMode`; `control.py` lost `simulate_dispatch_cycle`; `charging.py` lost
+  `plan_net_charge` (kept `inverter_efficiency`); sim harness `sim/replay.py`,
+  `sim/closed_loop.py`, `sim/build_trace.py` deleted (planner replays stay).
+- Coordinator: `_plan()`, `_shadow_settings()`, `_discharge_threshold()` and the
+  `shadow_mode`/`shadow_power`/`shadow_reason`/`discharge_threshold` data keys gone.
+- Settings/numbers: `max_charge_price`, `discharge_price_above`, `solar_block_discharge_w`
+  (+ legacy seeds `charge_price_below`/`discharge_price_above`); constants
+  `MIN_CHARGE_POWER_W`, `ROUND_TRIP_EFFICIENCY`.
+- Sensors: `shadow_mode`, `shadow_power`, `shadow_reason`, `discharge_threshold`.
+- Tests of the removed modules deleted; planner/control/powersave tests adapted.
+
+The planner, manual override switches, manual plan blocks (§10.30), PID control for NOM
+slots, powersave and all diagnostics remain unchanged.

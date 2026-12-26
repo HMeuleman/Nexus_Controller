@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from homeassistant.helpers.restore_state import RestoreEntity
 
 import custom_components.nexus_controller as integration_module
 from custom_components.nexus_controller import actuator as actuator_module
@@ -33,7 +32,6 @@ from custom_components.nexus_controller.const import (
     SET_NOM_DISCHARGE_MIN_DEMAND_W,
     SET_PLAN_FREEZE_QUARTERS,
     SET_PLAN_INTERVAL_S,
-    SET_PLANNER_OVERRIDE,
     SET_RESERVED_ROOM,
     SET_TAX,
     SETTING_DEFAULTS,
@@ -48,7 +46,6 @@ from custom_components.nexus_controller.quarter_planner import (
     plan_quarters,
     slot_action,
 )
-from custom_components.nexus_controller.switch import NexusPlannerSwitch
 from tests.test_actuator import _actuator, _calls
 
 
@@ -1774,22 +1771,6 @@ def test_coordinator_export_reserve_follows_tax_policy():
     assert action().mode == "idle"
 
 
-def test_existing_strategy_export_reserve_follows_tax_policy():
-    coordinator = SimpleNamespace(
-        battery_capacity_kwh=20.8,
-        effective_capacity_kwh=20.8,
-        _update_capacity_factor=lambda *args, **kwargs: None,
-        settings={**SETTING_DEFAULTS, SET_MIN_DISCHARGE_SOC: 10, SET_EXPORT_INCLUDES_TAX: True},
-        _discharge_threshold=lambda: 0.25,
-    )
-
-    assert NexusCoordinator._shadow_settings(coordinator, 0.11).export.reserve_soc_pct == 10
-    coordinator.settings[SET_EXPORT_INCLUDES_TAX] = False
-    assert NexusCoordinator._shadow_settings(coordinator, 0.11).export.reserve_soc_pct == 30
-    coordinator.settings[SET_MIN_DISCHARGE_SOC] = 40
-    assert NexusCoordinator._shadow_settings(coordinator, 0.11).export.reserve_soc_pct == 40
-
-
 def test_diagnostic_planner_uses_conditional_export_reserve():
     now = datetime(2026, 11, 9, 12, 5, tzinfo=UTC)
     start = now.replace(minute=15)
@@ -2068,7 +2049,6 @@ def test_override_uses_safe_planner_action_instead_of_existing_strategy():
         settings={
             SET_CONTROL_ENABLED: True,
             SET_DIRECTION_DELAY: 60,
-            "planner_override_enabled": True,
         },
         _manual_mode=None,
         _controlled_samples=0,
@@ -2085,7 +2065,6 @@ def test_override_uses_safe_planner_action_instead_of_existing_strategy():
         NexusCoordinator._async_control(
             coordinator,
             {},
-            DispatchPlan("charge", 5000, "net_charge"),
             (100.0, 100.0, 100.0),
             0.0,
             (5000.0, 5000.0),
@@ -2101,7 +2080,7 @@ def test_planner_watchdog_stops_without_a_new_grid_sample():
         battery_capacity_kwh=20.8,
         effective_capacity_kwh=20.8,
         _update_capacity_factor=lambda *args, **kwargs: None,
-        settings={SET_CONTROL_ENABLED: True, SET_DIRECTION_DELAY: 60, SET_PLANNER_OVERRIDE: True},
+        settings={SET_CONTROL_ENABLED: True, SET_DIRECTION_DELAY: 60},
         _manual_mode=None,
         _controlled_samples=1,
         _grid_samples=1,
@@ -2117,7 +2096,6 @@ def test_planner_watchdog_stops_without_a_new_grid_sample():
         NexusCoordinator._async_control(
             coordinator,
             {},
-            DispatchPlan("charge", 5000, "net_charge"),
             (100.0, 100.0, 100.0),
             0.0,
             (5000.0, 5000.0),
@@ -2133,7 +2111,7 @@ def test_planner_watchdog_does_not_rewrite_a_valid_command_without_new_sample():
         battery_capacity_kwh=20.8,
         effective_capacity_kwh=20.8,
         _update_capacity_factor=lambda *args, **kwargs: None,
-        settings={SET_CONTROL_ENABLED: True, SET_DIRECTION_DELAY: 60, SET_PLANNER_OVERRIDE: True},
+        settings={SET_CONTROL_ENABLED: True, SET_DIRECTION_DELAY: 60},
         _manual_mode=None,
         _controlled_samples=1,
         _grid_samples=1,
@@ -2151,7 +2129,6 @@ def test_planner_watchdog_does_not_rewrite_a_valid_command_without_new_sample():
         NexusCoordinator._async_control(
             coordinator,
             data,
-            DispatchPlan("idle", 0, "no_dispatch_condition"),
             (100.0, 100.0, 100.0),
             0.0,
             (5000.0, 5000.0),
@@ -2193,7 +2170,6 @@ def test_offline_override_chain_stops_when_measurements_become_stale(monkeypatch
             SET_MIN_EARNINGS: 0.15,
             SET_EXPORT_INCLUDES_TAX: False,
             SET_TAX: 0.11,
-            "planner_override_enabled": True,
         },
         _manual_mode=None,
         _controlled_samples=0,
@@ -2209,11 +2185,10 @@ def test_offline_override_chain_stops_when_measurements_become_stale(monkeypatch
     )
     coordinator._planner_action = lambda *args: NexusCoordinator._planner_action(coordinator, *args)
     data = {CONF_BATTERY_SOC: 80.0, CONF_ELECTRICITY_PRICE: 0.50}
-    legacy = DispatchPlan("idle", 0, "no_dispatch_condition")
 
     asyncio.run(
         NexusCoordinator._async_control(
-            coordinator, data, legacy, (100.0, 100.0, 100.0), 0.0, (3000.0, 3000.0)
+            coordinator, data, (100.0, 100.0, 100.0), 0.0, (3000.0, 3000.0)
         )
     )
     assert _calls(hass)[-2:] == [
@@ -2225,7 +2200,7 @@ def test_offline_override_chain_stops_when_measurements_become_stale(monkeypatch
     coordinator._planner_measurement_ages = lambda moment: (121, 122, 123, 1, 1)
     asyncio.run(
         NexusCoordinator._async_control(
-            coordinator, data, legacy, (100.0, 100.0, 100.0), 0.0, (3000.0, 3000.0)
+            coordinator, data, (100.0, 100.0, 100.0), 0.0, (3000.0, 3000.0)
         )
     )
     assert _calls(hass)[-2:] == [
@@ -2265,7 +2240,6 @@ def test_offline_watchdog_stops_after_reports_expire_without_grid_event(monkeypa
             SET_MIN_EARNINGS: 0.15,
             SET_EXPORT_INCLUDES_TAX: False,
             SET_TAX: 0.11,
-            SET_PLANNER_OVERRIDE: True,
         },
         _manual_mode=None,
         _controlled_samples=0,
@@ -2281,11 +2255,10 @@ def test_offline_watchdog_stops_after_reports_expire_without_grid_event(monkeypa
     )
     coordinator._planner_action = lambda *args: NexusCoordinator._planner_action(coordinator, *args)
     data = {CONF_BATTERY_SOC: 80.0, CONF_ELECTRICITY_PRICE: 0.50}
-    legacy = DispatchPlan("idle", 0, "no_dispatch_condition")
 
     asyncio.run(
         NexusCoordinator._async_control(
-            coordinator, data, legacy, (100.0, 100.0, 100.0), 0.0, (3000.0, 3000.0)
+            coordinator, data, (100.0, 100.0, 100.0), 0.0, (3000.0, 3000.0)
         )
     )
     assert _calls(hass)[-1] == ("switch", "turn_on", {"entity_id": "switch.d"})
@@ -2293,7 +2266,7 @@ def test_offline_watchdog_stops_after_reports_expire_without_grid_event(monkeypa
     clock[0] += timedelta(seconds=121)
     asyncio.run(
         NexusCoordinator._async_control(
-            coordinator, data, legacy, (100.0, 100.0, 100.0), 0.0, (3000.0, 3000.0)
+            coordinator, data, (100.0, 100.0, 100.0), 0.0, (3000.0, 3000.0)
         )
     )
     assert _calls(hass)[-2:] == [
@@ -2311,7 +2284,6 @@ def test_manual_override_keeps_priority_over_planner():
         settings={
             SET_CONTROL_ENABLED: True,
             SET_DIRECTION_DELAY: 60,
-            "planner_override_enabled": True,
         },
         _manual_mode="charge",
         _manual_until=float("inf"),
@@ -2332,7 +2304,6 @@ def test_manual_override_keeps_priority_over_planner():
         NexusCoordinator._async_control(
             coordinator,
             {},
-            DispatchPlan("idle", 0, "no_dispatch_condition"),
             (100.0, 100.0, 100.0),
             0.0,
             (5000.0, 5000.0),
@@ -2342,62 +2313,12 @@ def test_manual_override_keeps_priority_over_planner():
     assert actuator.async_apply.await_args.args[:2] == ("charge", 1000)
 
 
-def test_planner_toggle_does_not_enable_battery_control():
+def test_disabling_battery_control_releases_battery():
     coordinator = SimpleNamespace(
         battery_capacity_kwh=20.8,
         effective_capacity_kwh=20.8,
         _update_capacity_factor=lambda *args, **kwargs: None,
-        settings={SET_CONTROL_ENABLED: False, SET_PLANNER_OVERRIDE: False},
-        _grid_samples=4,
-        _controlled_samples=4,
-        async_refresh=AsyncMock(),
-    )
-
-    asyncio.run(NexusCoordinator.async_set_planner_override(coordinator, True))
-
-    assert coordinator.settings[SET_PLANNER_OVERRIDE] is True
-    assert coordinator.settings[SET_CONTROL_ENABLED] is False
-    assert coordinator._controlled_samples == 3
-    coordinator.async_refresh.assert_awaited_once()
-
-
-def test_planner_switch_does_not_restore_and_forwards_user_choice():
-    coordinator = SimpleNamespace(
-        battery_capacity_kwh=20.8,
-        effective_capacity_kwh=20.8,
-        _update_capacity_factor=lambda *args, **kwargs: None,
-        entry=SimpleNamespace(entry_id="test"),
-        settings={SET_PLANNER_OVERRIDE: False},
-        async_set_planner_override=AsyncMock(),
-    )
-    switch = NexusPlannerSwitch(coordinator)
-
-    assert switch.is_on is False
-    assert not isinstance(switch, RestoreEntity)
-    asyncio.run(switch.async_turn_on())
-    coordinator.async_set_planner_override.assert_awaited_once_with(True)
-
-
-def test_planner_override_defaults_on_without_enabling_control():
-    coordinator = SimpleNamespace(
-        battery_capacity_kwh=20.8,
-        effective_capacity_kwh=20.8,
-        _update_capacity_factor=lambda *args, **kwargs: None,
-        entry=SimpleNamespace(data={}, options={}),
-    )
-
-    settings = NexusCoordinator._initial_settings(coordinator)
-
-    assert settings[SET_CONTROL_ENABLED] is False
-    assert settings[SET_PLANNER_OVERRIDE] is True
-
-
-def test_disabling_battery_control_preserves_planner_selection():
-    coordinator = SimpleNamespace(
-        battery_capacity_kwh=20.8,
-        effective_capacity_kwh=20.8,
-        _update_capacity_factor=lambda *args, **kwargs: None,
-        settings={SET_CONTROL_ENABLED: True, SET_PLANNER_OVERRIDE: True},
+        settings={SET_CONTROL_ENABLED: True},
         _quarter_refresh_pending=True,
         _manual_mode=None,
         _async_release=AsyncMock(),
@@ -2407,12 +2328,11 @@ def test_disabling_battery_control_preserves_planner_selection():
     asyncio.run(NexusCoordinator.async_set_control(coordinator, False))
 
     assert coordinator.settings[SET_CONTROL_ENABLED] is False
-    assert coordinator.settings[SET_PLANNER_OVERRIDE] is True
     assert coordinator._quarter_refresh_pending is False
     coordinator._async_release.assert_awaited_once()
 
 
-def test_control_error_disables_planner_override():
+def test_control_error_disables_control():
     actuator = SimpleNamespace(
         async_apply=AsyncMock(side_effect=actuator_module.ActuatorError("error"))
     )
@@ -2420,7 +2340,7 @@ def test_control_error_disables_planner_override():
         battery_capacity_kwh=20.8,
         effective_capacity_kwh=20.8,
         _update_capacity_factor=lambda *args, **kwargs: None,
-        settings={SET_CONTROL_ENABLED: True, SET_DIRECTION_DELAY: 60, SET_PLANNER_OVERRIDE: True},
+        settings={SET_CONTROL_ENABLED: True, SET_DIRECTION_DELAY: 60},
         _quarter_refresh_pending=True,
         _manual_mode=None,
         _controlled_samples=0,
@@ -2438,7 +2358,6 @@ def test_control_error_disables_planner_override():
         NexusCoordinator._async_control(
             coordinator,
             {},
-            DispatchPlan("idle", 0, "no_dispatch_condition"),
             (100.0, 100.0, 100.0),
             0.0,
             (5000.0, 5000.0),
@@ -2446,7 +2365,6 @@ def test_control_error_disables_planner_override():
     )
 
     assert coordinator.settings[SET_CONTROL_ENABLED] is False
-    assert coordinator.settings[SET_PLANNER_OVERRIDE] is False
     assert coordinator._quarter_refresh_pending is False
     coordinator._async_release.assert_awaited_once()
 
@@ -2468,7 +2386,6 @@ def test_solar_pid_is_bounded_by_planned_power_during_override():
             SET_DIRECTION_DELAY: 60,
             SET_MIN_CONTROL_POWER: 0,
             SET_DISCHARGE_OFFSET: 0,
-            "planner_override_enabled": True,
         },
         _manual_mode=None,
         _controlled_samples=0,
@@ -2486,7 +2403,6 @@ def test_solar_pid_is_bounded_by_planned_power_during_override():
         NexusCoordinator._async_control(
             coordinator,
             {},
-            DispatchPlan("idle", 0, "no_dispatch_condition"),
             (-1000.0, -1000.0, -1000.0),
             0.0,
             (5000.0, 5000.0),
@@ -2508,7 +2424,6 @@ def test_planner_caps_pid_deadband_hold_even_if_battery_was_above_target():
             SET_DIRECTION_DELAY: 60,
             SET_MIN_CONTROL_POWER: 0,
             SET_DISCHARGE_OFFSET: 0,
-            "planner_override_enabled": True,
         },
         _manual_mode=None,
         _controlled_samples=0,
@@ -2526,7 +2441,6 @@ def test_planner_caps_pid_deadband_hold_even_if_battery_was_above_target():
         NexusCoordinator._async_control(
             coordinator,
             {},
-            DispatchPlan("idle", 0, "no_dispatch_condition"),
             (-1000.0, -1000.0, -1000.0),
             0.0,
             (5000.0, 5000.0),
@@ -2831,108 +2745,6 @@ def test_startup_plan_recovers_after_forecast_becomes_available(monkeypatch):
         await coordinator._quarter_task
         assert coordinator._quarter_status == "experimental"
         assert len(coordinator.experimental_quarter_plan["slots"]) == 3
-
-    asyncio.run(scenario())
-
-
-def test_enabling_planner_requests_immediate_recalculation(monkeypatch):
-    clock = [1000.0]
-    monkeypatch.setattr(coordinator_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-
-    async def scenario():
-        run = AsyncMock()
-        now = datetime(2026, 11, 9, 12, 5, tzinfo=UTC)
-        coordinator = SimpleNamespace(
-        battery_capacity_kwh=20.8,
-        effective_capacity_kwh=20.8,
-        _update_capacity_factor=lambda *args, **kwargs: None,
-            settings={SET_PLANNER_OVERRIDE: False},
-            _grid_samples=10,
-            _quarter_task=None,
-            _quarter_last_start=950.0,
-            _quarter_status="experimental",
-            _async_run_experimental_quarter_plan=run,
-            hass=SimpleNamespace(async_create_task=asyncio.create_task),
-        )
-
-        async def refresh():
-            NexusCoordinator._schedule_experimental_quarter_plan(coordinator, {}, now, (5000, 5000))
-
-        coordinator.async_refresh = refresh
-        await NexusCoordinator.async_set_planner_override(coordinator, True)
-        assert coordinator._quarter_task is not None
-        await coordinator._quarter_task
-        assert run.await_count == 1
-        assert coordinator._quarter_last_start == 1000.0
-
-        clock[0] += 299
-        await refresh()
-        assert run.await_count == 1
-        # The next regular tick is the wall-clock aligned one (12:05 -> 12:13).
-        now = datetime(2026, 11, 9, 12, 13, tzinfo=UTC)
-        await refresh()
-        await coordinator._quarter_task
-        assert run.await_count == 2
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("disable_before_completion", [False, True])
-def test_enable_during_planning_queues_one_fresh_run(disable_before_completion):
-    async def scenario():
-        started = asyncio.Event()
-        release = asyncio.Event()
-        rerun_started = asyncio.Event()
-        calls = []
-        refresh_count = 0
-        now = datetime(2026, 11, 9, 12, 5, tzinfo=UTC)
-
-        async def run(data, moment, limits):
-            calls.append(data["generation"])
-            if len(calls) == 1:
-                started.set()
-                await release.wait()
-            else:
-                rerun_started.set()
-
-        coordinator = SimpleNamespace(
-        battery_capacity_kwh=20.8,
-        effective_capacity_kwh=20.8,
-        _update_capacity_factor=lambda *args, **kwargs: None,
-            settings={SET_PLANNER_OVERRIDE: False},
-            _grid_samples=10,
-            _quarter_task=None,
-            _quarter_last_start=None,
-            _quarter_status="experimental",
-            _async_run_experimental_quarter_plan=run,
-            hass=SimpleNamespace(async_create_task=asyncio.create_task),
-        )
-
-        async def refresh():
-            nonlocal refresh_count
-            refresh_count += 1
-            NexusCoordinator._schedule_experimental_quarter_plan(
-                coordinator, {"generation": refresh_count}, now, (5000, 5000)
-            )
-
-        coordinator.async_refresh = refresh
-        await refresh()
-        first_task = coordinator._quarter_task
-        await started.wait()
-        await NexusCoordinator.async_set_planner_override(coordinator, True)
-        assert coordinator._quarter_task is first_task
-        assert calls == [1]
-        if disable_before_completion:
-            await NexusCoordinator.async_set_planner_override(coordinator, False)
-        release.set()
-        await first_task
-        if disable_before_completion:
-            await asyncio.sleep(0)
-            assert calls == [1]
-        else:
-            await asyncio.wait_for(rerun_started.wait(), timeout=2)
-            await coordinator._quarter_task
-            assert calls == [1, 3]
 
     asyncio.run(scenario())
 
