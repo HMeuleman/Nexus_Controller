@@ -153,6 +153,7 @@ from .solar_history import SolarHistory
 from .tracker import BatteryTracker
 from .utils import (
     calculate_phase_power_limits,
+    epex_price,
     parse_energy_kwh,
     parse_forecast_tax,
     parse_numeric_state,
@@ -331,6 +332,11 @@ def manual_plan_slot_overrides(
 
     blocks, _ = manual_plan_blocks(settings, tz_name, now, anchors)
     return manual_plan_slot_overrides_from_blocks(blocks, forecast)
+
+
+def export_deduction(price_incl_tax: float, tax: float) -> float:
+    """Effective deduction from a net price so that price - deduction = EPEX (§10.32)."""
+    return price_incl_tax - epex_price(price_incl_tax, tax)
 
 
 def _json_default(obj: object) -> str:
@@ -1723,15 +1729,32 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             return
         # A committed quarter that has just ended feeds the auto capacity correction.
         self._update_capacity_factor(float(soc), forecast[0][0])
-        tax = 0.0 if self.settings[SET_EXPORT_INCLUDES_TAX] else data.get("tax_used")
-        if not isinstance(tax, (int, float)) or tax < 0:
-            return
-        forecast_taxes = [
-            0.0
-            if self.settings[SET_EXPORT_INCLUDES_TAX]
-            else self.price_forecast_taxes.get(start, float(self.settings[SET_TAX]))
-            for start, _, _ in forecast
-        ]
+        # §10.32: the planner's sale price is price - export_tax; pass the effective
+        # deduction so that price - deduction = EPEX price (price/1.21 - raw tax).
+        current_price = data.get(CONF_ELECTRICITY_PRICE)
+        if not isinstance(current_price, (int, float)) and forecast:
+            # The live price sensor value is missing; the current forecast slot's
+            # price is the same quote (_planner_action re-validates it at execution).
+            current_price = forecast[0][1]
+        raw_tax = data.get("tax_used")
+        if self.settings[SET_EXPORT_INCLUDES_TAX]:
+            tax = 0.0
+            forecast_taxes = [0.0 for _ in forecast]
+        else:
+            if (
+                not isinstance(raw_tax, (int, float))
+                or raw_tax < 0
+                or not isinstance(current_price, (int, float))
+            ):
+                return
+            tax = export_deduction(float(current_price), float(raw_tax))
+            forecast_taxes = [
+                export_deduction(
+                    price,
+                    self.price_forecast_taxes.get(start, float(self.settings[SET_TAX])),
+                )
+                for start, price, _ in forecast
+            ]
         solar_source = self._planner_solar_source()
         solar_quarters = self._experimental_solar_quarters(now, solar_source)
         # Per-slot predicted house demand (incl. heatpump), aligned to the price quarters.
@@ -2156,7 +2179,8 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         tax = taxes[max(started)] if started else float(self.settings[SET_TAX])
         data["tax_used"] = tax
         price = data.get(CONF_ELECTRICITY_PRICE)
-        data["price_tax_free"] = price - tax if isinstance(price, float) else None  # type: ignore[operator]
+        # §10.32: the tax-free price is the EPEX price: net price / 1.21 BTW - tax.
+        data["price_tax_free"] = epex_price(price, tax) if isinstance(price, float) else None
 
         upcoming = [price for start, price in self.price_forecast if start > now]
         data["price_forecast_points"] = float(len(upcoming))
@@ -2176,7 +2200,11 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         grid = sum(phases) if None not in phases else None
         export_price = None
         if isinstance(price, float) and isinstance(tax, float):
-            export_price = price if self.settings[SET_EXPORT_INCLUDES_TAX] else price - tax
+            export_price = (
+                price
+                if self.settings[SET_EXPORT_INCLUDES_TAX]
+                else epex_price(price, tax)
+            )
         self.tracker.update(
             now=now,
             day=dt_util.as_local(now).date().isoformat(),
@@ -2826,12 +2854,15 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                     planned_quote = float(slot["price_eur_kwh"])
                     observed_quote = observed_forecast.get(tariff_start.timestamp())
                     planned_tax = float(slot["export_tax_eur_kwh"])
+                    raw_tax = self.price_forecast_taxes.get(
+                        tariff_start, float(self.settings[SET_TAX])
+                    )
                     current_tax = (
                         0.0
                         if self.settings[SET_EXPORT_INCLUDES_TAX]
-                        else self.price_forecast_taxes.get(
-                            tariff_start, float(self.settings[SET_TAX])
-                        )
+                        else export_deduction(observed_quote, raw_tax)
+                        if isinstance(observed_quote, (int, float))
+                        else math.nan
                     )
                     if (
                         not math.isfinite(planned_quote)

@@ -141,7 +141,7 @@ DEFAULT_FUSE_LIMIT_A: Final = 25
 SETTING_DEFAULTS: Final[dict[str, float | bool]] = {
     SET_RESERVED_ROOM: 500.0,
     SET_MIN_EARNINGS: 0.06,
-    SET_TAX: 0.11,
+    SET_TAX: 0.09,
     # Conservative until tuned on the real inverter: the offline sim assumed an ideal plant.
     SET_PID_KP: 0.5,
     SET_PID_KI: 0.0,
@@ -198,6 +198,8 @@ CAPACITY_SAMPLE_MIN_DISCHARGE_KWH: Final = 0.5
 # Bump when the sample definition changes; the persisted factor is reset to 1.0 once.
 CAPACITY_SAMPLE_VERSION: Final = 2
 ONE_WAY_EFFICIENCY: Final = 0.97
+# §10.32: NL BTW over de energieprijs: (epex + energiebelasting) * VAT_MULTIPLIER = netto prijs.
+VAT_MULTIPLIER: Final = 1.21
 PID_INTEGRAL_LIMIT_WS: Final = 5_000.0
 PID_FILTER_ALPHA: Final = 1.0
 DEFAULT_SAMPLE_INTERVAL_S: Final = 10.0

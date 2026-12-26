@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from datetime import datetime
 
+from .const import VAT_MULTIPLIER
+
 
 def parse_price_forecast(forecast: object) -> list[tuple[datetime, float]]:
     """Parse a Zonneplan-style `forecast` attribute into sorted (start, EUR/kWh) points.
@@ -102,6 +104,16 @@ def parse_forecast_tax(forecast: object) -> dict[datetime, float]:
         if tax is not None and tax >= 0:
             taxes[raw_start] = tax
     return taxes
+
+
+def epex_price(price_incl_tax: float, tax: float) -> float:
+    """Return the EPEX (tax-free) price from a net price and the energy tax (§10.32).
+
+    The delivered price is net: (epex + tax) * 1.21 BTW = net price, so the EPEX
+    price is price / 1.21 - tax. `tax` is the delta of the with/without-tax prices the
+    price sensor delivers, or the configured fallback tax.
+    """
+    return price_incl_tax / VAT_MULTIPLIER - tax
 
 
 def parse_energy_kwh(value: str | None, unit: str | None) -> float | None:

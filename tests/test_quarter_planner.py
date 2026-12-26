@@ -36,7 +36,7 @@ from custom_components.nexus_controller.const import (
     SET_TAX,
     SETTING_DEFAULTS,
 )
-from custom_components.nexus_controller.coordinator import NexusCoordinator
+from custom_components.nexus_controller.coordinator import NexusCoordinator, export_deduction
 from custom_components.nexus_controller.dispatch import DispatchPlan
 from custom_components.nexus_controller.number import SETTINGS, NexusSettingNumber
 from custom_components.nexus_controller.quarter_planner import (
@@ -1561,7 +1561,7 @@ def test_retained_export_projection_respects_power_cap_and_reserve(soc, limit, p
             "slots": [{
                 "forecast_start": start.isoformat(),
                 "price_eur_kwh": 0.80,
-                "export_tax_eur_kwh": 0.11,
+                "export_tax_eur_kwh": export_deduction(0.80, 0.11),
                 "power_w": 6000.0,
                 "charge_source": "none",
                 "discharge_mode": "export",
@@ -1617,7 +1617,7 @@ def test_coordinator_rejects_stale_plan_and_changed_current_price():
         "forecast_start": now.isoformat(),
         "duration_hours": 0.25,
         "price_eur_kwh": 0.50,
-        "export_tax_eur_kwh": 0.11,
+        "export_tax_eur_kwh": export_deduction(0.50, 0.11),
         "power_w": 5000.0,
         "discharge_mode": "export",
     }
@@ -1897,7 +1897,7 @@ def test_coordinator_rejects_a_future_tariff_as_the_current_slot():
         "forecast_start": future.isoformat(),
         "duration_hours": 0.25,
         "price_eur_kwh": 0.50,
-        "export_tax_eur_kwh": 0.11,
+        "export_tax_eur_kwh": export_deduction(0.50, 0.11),
         "power_w": 5000.0,
         "discharge_mode": "export",
     }
@@ -1944,7 +1944,7 @@ def test_coordinator_rejects_plan_when_future_price_changes():
             "forecast_start": now.isoformat(),
             "duration_hours": 0.25,
             "price_eur_kwh": 0.50,
-            "export_tax_eur_kwh": 0.11,
+            "export_tax_eur_kwh": export_deduction(0.50, 0.11),
             "power_w": 5000.0,
             "discharge_mode": "export",
         },
@@ -1953,7 +1953,7 @@ def test_coordinator_rejects_plan_when_future_price_changes():
             "forecast_start": future.isoformat(),
             "duration_hours": 0.25,
             "price_eur_kwh": 0.70,
-            "export_tax_eur_kwh": 0.11,
+            "export_tax_eur_kwh": export_deduction(0.70, 0.11),
             "power_w": 0.0,
         },
     ]
@@ -1997,7 +1997,7 @@ def test_coordinator_rejects_changed_tax_or_minimum_earnings():
         "forecast_start": now.isoformat(),
         "duration_hours": 0.25,
         "price_eur_kwh": 0.50,
-        "export_tax_eur_kwh": 0.11,
+        "export_tax_eur_kwh": export_deduction(0.50, 0.11),
         "power_w": 5000.0,
         "discharge_mode": "export",
     }
@@ -2149,7 +2149,7 @@ def test_offline_override_chain_stops_when_measurements_become_stale(monkeypatch
         "forecast_start": now.isoformat(),
         "duration_hours": 0.25,
         "price_eur_kwh": 0.50,
-        "export_tax_eur_kwh": 0.11,
+        "export_tax_eur_kwh": export_deduction(0.50, 0.11),
         "power_w": 5000.0,
         "discharge_mode": "export",
     }
@@ -2219,7 +2219,7 @@ def test_offline_watchdog_stops_after_reports_expire_without_grid_event(monkeypa
         "forecast_start": start.isoformat(),
         "duration_hours": 0.25,
         "price_eur_kwh": 0.50,
-        "export_tax_eur_kwh": 0.11,
+        "export_tax_eur_kwh": export_deduction(0.50, 0.11),
         "power_w": 5000.0,
         "discharge_mode": "export",
     }
@@ -2548,7 +2548,7 @@ def test_plan_age_limit_follows_plan_interval_setting():
         "forecast_start": now.isoformat(),
         "duration_hours": 0.25,
         "price_eur_kwh": 0.50,
-        "export_tax_eur_kwh": 0.11,
+        "export_tax_eur_kwh": export_deduction(0.50, 0.11),
         "power_w": 5000.0,
         "discharge_mode": "export",
     }
@@ -3758,11 +3758,12 @@ def test_export_tax_switch_replans_instead_of_staying_unavailable():
         NexusCoordinator._async_experimental_quarter_plan(coordinator, data, now, (10000, 10000))
     )
     assert data["experimental_quarter_plan"] == "experimental"
-    assert coordinator.experimental_quarter_plan["export_tax_eur_kwh"] == 0.11
-    assert all(
-        s["export_tax_eur_kwh"] == pytest.approx(0.11)
-        for s in coordinator.experimental_quarter_plan["slots"]
+    assert coordinator.experimental_quarter_plan["export_tax_eur_kwh"] == pytest.approx(
+        export_deduction(0.80, 0.11)
     )
+    assert [
+        s["export_tax_eur_kwh"] for s in coordinator.experimental_quarter_plan["slots"]
+    ] == [pytest.approx(export_deduction(price, 0.11)) for _, price in forecast]
 
     # Quarter rolls over: the previous plan's slots still carry the old tax quote,
     # but the planner must still regenerate (this used to stay 'unavailable').
@@ -3774,7 +3775,7 @@ def test_export_tax_switch_replans_instead_of_staying_unavailable():
     )
     assert data["experimental_quarter_plan"] == "experimental"
     assert coordinator.experimental_quarter_plan["slots"][0]["export_tax_eur_kwh"] == pytest.approx(
-        0.11
+        export_deduction(0.20, 0.11)
     )
 
 

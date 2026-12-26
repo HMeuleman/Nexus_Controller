@@ -437,3 +437,26 @@ def test_read_solar_surplus_uses_demand_forecast_over_daylight_window():
     data = {}
     assert NexusCoordinator._read_solar(coordinator, data, now) == 0.0
     assert data["solar_surplus_forecast"] is None
+
+
+def test_epex_price_divides_out_vat_then_subtracts_tax():
+    """§10.32: (epex + tax) * 1.21 = net price, so epex = price / 1.21 - tax."""
+    from custom_components.nexus_controller.utils import epex_price
+
+    assert epex_price(0.363, 0.09) == pytest.approx(0.21)
+    # round trip: (epex + tax) * 1.21 gives back the net price
+    assert (epex_price(0.50, 0.11) + 0.11) * 1.21 == pytest.approx(0.50)
+
+
+def test_export_deduction_makes_price_minus_deduction_equal_epex():
+    from custom_components.nexus_controller.coordinator import export_deduction
+    from custom_components.nexus_controller.utils import epex_price
+
+    price, tax = 0.42, 0.09
+    assert price - export_deduction(price, tax) == pytest.approx(epex_price(price, tax))
+
+
+def test_tax_fallback_default_is_nine_cent_2027():
+    from custom_components.nexus_controller.const import SET_TAX, SETTING_DEFAULTS
+
+    assert SETTING_DEFAULTS[SET_TAX] == 0.09

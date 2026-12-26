@@ -1240,3 +1240,28 @@ be switchable off, and all fallback code (and its sensors/settings) is removed.
 
 The planner, manual override switches, manual plan blocks (§10.30), PID control for NOM
 slots, powersave and all diagnostics remain unchanged.
+
+### 10.32 EPEX (tax-free) price = net price / 1.21 BTW − energy tax; tax fallback default 0.09 — **IMPLEMENTED** (v0.9.1)
+
+**Why (user, 2026-12-12):** with "export incl. tax" off (the 2027 rule), export and solar
+surplus are valued at the EPEX price. The Zonneplan sensor delivers a net price where
+`(epex + energy_tax) * 1.21 (BTW) = net price` — tax on tax. So the EPEX price is
+`price / 1.21 − tax`, where `tax` is the delta of the with/without-tax prices in the
+forecast (that derivation was already correct), or the configured fallback tax sensor
+when the forecast reveals no tax. The fallback default `tax_per_kwh` changed 0.11 →
+**0.09 EUR/kWh** (the 2027 default).
+
+**Behavior:** `utils.epex_price(price, tax)` computes `price / 1.21 − tax`
+(`VAT_MULTIPLIER = 1.21` in const.py). Used for:
+
+- the `price_tax_free` sensor (now the true EPEX price),
+- the tracker's export price when `export_includes_tax` is off,
+- the planner: `coordinator.export_deduction(price, tax) = price − epex` is passed as the
+  per-slot `export_tax_eur_kwh`, so the planner's sale price `price − tax` equals the EPEX
+  price. `_planner_action` validates quotes with the same transformation, so plan slots and
+  live quotes stay comparable. The `tax_used` sensor still shows the raw energy tax.
+
+**Tests:** `test_epex_price_divides_out_vat_then_subtracts_tax`,
+`test_export_deduction_makes_price_minus_deduction_equal_epex`,
+`test_tax_fallback_default_is_nine_cent_2027` (tests/test_features.py); planner fixtures
+updated to effective deductions.
