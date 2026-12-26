@@ -143,12 +143,12 @@ DEBUG_ENTITY_PREFIXES: Final = (
 MAX_BATTERY_POWER_W: Final = 10_000
 DEFAULT_FUSE_LIMIT_A: Final = 25
 # Defaults follow the offline simulation of May-October data; see sim/closed_loop.py.
-# Min earnings default is 0.10 EUR/kWh (the former margin 0.12 + wear 0.08 = 0.20 was too strict).
+# Min earnings default is 0.06 EUR/kWh (the former margin 0.12 + wear 0.08 = 0.20 was too strict).
 SETTING_DEFAULTS: Final[dict[str, float | bool]] = {
     SET_RESERVED_ROOM: 500.0,
     SET_MAX_CHARGE_PRICE: 0.15,
     SET_DISCHARGE_PRICE_ABOVE: 0.0,
-    SET_MIN_EARNINGS: 0.10,
+    SET_MIN_EARNINGS: 0.06,
     SET_TAX: 0.11,
     # Conservative until tuned on the real inverter: the offline sim assumed an ideal plant.
     SET_PID_KP: 0.5,
