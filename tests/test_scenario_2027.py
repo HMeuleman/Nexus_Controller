@@ -1,0 +1,98 @@
+"""Regression scenario §10.33: 2027 tariffs (export valued at the EPEX price).
+
+User scenario (2026-12-12): no solar, fixed 9 cent energy tax + 21 % BTW, hourly net
+prices 0-5h 0.15 / 6-9h 0.30 / 10-14h 0.16 / 15-17h 0.20 / 18-21h 0.90 / 22-23h 0.22
+EUR/kWh, repeated; house demand 1 kW from 06:00-23:00 (2 kW from 18:00-20:00) and
+300 W at night. The planner receives the effective deduction so that
+price - deduction = epex = price / 1.21 - 0.09 (2027 mode, export reserve 30 %).
+"""
+
+import pytest
+
+from custom_components.nexus_controller.quarter_planner import plan_quarters
+from custom_components.nexus_controller.utils import epex_price
+
+TAX = 0.09
+VAT = 1.21
+
+
+def _hourly_net_prices() -> dict[int, float]:
+    prices = {h: 0.15 for h in range(0, 6)}
+    prices.update({h: 0.30 for h in range(6, 10)})
+    prices.update({h: 0.16 for h in range(10, 15)})
+    prices.update({h: 0.20 for h in range(15, 18)})
+    prices.update({h: 0.90 for h in range(18, 22)})
+    prices.update({h: 0.22 for h in range(22, 24)})
+    return prices
+
+
+def _house_w(quarter: int) -> float:
+    hour = (quarter // 4) % 24
+    if 18 <= hour < 20:
+        return 2000.0
+    if 6 <= hour < 23:
+        return 1000.0
+    return 300.0
+
+
+def _run(days: int):
+    hourly = _hourly_net_prices()
+    quarters = days * 96
+    prices = [hourly[(q // 4) % 24] for q in range(quarters)]
+    taxes = [price - epex_price(price, TAX) for price in prices]
+    house = [_house_w(q) for q in range(quarters)]
+    result = plan_quarters(
+        prices,
+        capacity_kwh=20.48,
+        initial_soc_pct=30.0,
+        min_soc_pct=10.0,
+        max_power_w=10000.0,
+        efficiency=0.97,
+        min_profit_eur_per_kwh=0.06,
+        export_tax_eur_per_kwh=taxes[0],
+        initial_value_eur_per_kwh=0.10,
+        export_taxes_eur_per_kwh=taxes,
+        solar_kwh=None,
+        durations_hours=[0.25] * quarters,
+        export_reserve_soc_pct=30.0,
+        house_forecast_w=house,
+        nom_charge_min_surplus_w=200.0,
+        nom_discharge_min_demand_w=200.0,
+    )
+    return result, prices
+
+
+def test_2027_scenario_two_days_arbitrage_shape():
+    """Two-day run: charge only in the cheap blocks at max power, discharge only at the
+    0.30/0.90 blocks, SOC stays within bounds, and the plan is clearly profitable."""
+    result, prices = _run(days=2)
+
+    assert result.profit_eur > 15.0
+    assert min(result.soc_pct) >= 10.0 - 1e-6
+    assert max(result.soc_pct) <= 100.0 + 1e-6
+    # Charging happens only where the net price is in the cheap 0.15/0.16 blocks.
+    for power, price in zip(result.power_w, prices, strict=True):
+        if power < 0:
+            assert price <= 0.16 + 1e-9
+        if power > 0:
+            assert price >= 0.30 - 1e-9
+    # Front-loaded max-power charging (§10.26/§10.28) and a near-full-power discharge peak.
+    assert min(result.power_w) == pytest.approx(-10000.0)
+    assert max(result.power_w) > 9000.0
+    # Day 1 evening peak (18:00-20:00) discharges on average.
+    assert sum(result.power_w[72:76]) / 4 > 0
+    assert sum(result.power_w[76:80]) / 4 > 0
+
+
+def test_2027_scenario_single_day_discharges_below_the_export_reserve_at_the_peak():
+    """One-day horizon: the 0.90 EUR/kWh peak (epex 0.654) clears stored value + min
+    earnings, so §10.16 allows export below the 30 % reserve down to the minimum SOC."""
+    result, prices = _run(days=1)
+
+    assert min(result.soc_pct) <= 10.0 + 1e-6  # reaches the 10 % minimum
+    # 18:00-19:30 runs at full power (2 kW NOM + 8 kW export), 19:45 only NOM.
+    for q in range(72, 79):
+        assert result.power_w[q] == pytest.approx(10000.0)
+    assert result.power_w[79] == pytest.approx(2000.0)
+    # Nothing is planned during the expensive block after the battery is empty.
+    assert all(power == 0.0 for power in result.power_w[80:88])

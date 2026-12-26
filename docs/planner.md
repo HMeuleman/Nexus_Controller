@@ -1265,3 +1265,17 @@ when the forecast reveals no tax. The fallback default `tax_per_kwh` changed 0.1
 `test_export_deduction_makes_price_minus_deduction_equal_epex`,
 `test_tax_fallback_default_is_nine_cent_2027` (tests/test_features.py); planner fixtures
 updated to effective deductions.
+
+### 10.33 Regression scenario: 2027 tariffs (EPEX export) with a fixed demand profile — **IMPLEMENTED** (v0.9.2)
+
+User scenario (2026-12-12), now a permanent test (`tests/test_scenario_2027.py`): no solar,
+energy tax fixed at 0.09 EUR/kWh + 21 % BTW, hourly net prices 0-5h 0.15 / 6-9h 0.30 /
+10-14h 0.16 / 15-17h 0.20 / 18-21h 0.90 / 22-23h 0.22 EUR/kWh repeated over two days
+(192 quarters; the planner caps at 200), house demand 1 kW 06:00-23:00 (2 kW 18:00-20:00),
+300 W at night, start SOC 30 %, min SOC 10 %, export reserve 30 %, min earnings 0.06.
+The planner sees the effective deduction so sale price = EPEX (price/1.21 - 0.09).
+
+Expected shape (asserted): charging only in the cheap 0.15/0.16 blocks at max power
+(front-loaded), discharging only at the 0.30/0.90 blocks, SOC within [10, 100] %,
+profit > 15 EUR/2 days; one-day horizon additionally discharges below the 30 % reserve
+down to 10 % at the 0.90 peak (§10.16), 10 kW from 18:00-19:30 and 2 kW NOM at 19:45.
