@@ -129,7 +129,7 @@
       "powersave_maintenance_interval_h": {"name": "Omvormer onderhoudsinterval"},
       "powersave_maintenance_duration_min": {"name": "Omvormer onderhoudsduur"},
       "powersave_min_soc": {"name": "Omvormer energiebesparing minimale SOC"},
-      "reserved_room_w": {"name": "Gereserveerde ruimte per fase"},
+      "reserved_room_w": {"name": "Gereserveerde ruimte per fase (DLB)"},
       "max_charge_price": {"name": "Maximale prijs voor laden van het net"},
       "discharge_price_above": {"name": "Minimale prijs voor dekken huisverbruik (ondergrens)"},
       "min_earnings_per_kwh": {"name": "Minimaal gewenste winst per kWh"},
