@@ -11,9 +11,8 @@ and writes a graph (price + house demand + planned power + SOC).
 
 import argparse
 import json
-import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -25,7 +24,6 @@ from custom_components.nexus_controller.quarter_planner import (  # noqa: E402
 )
 
 TZ = timezone(timedelta(hours=1))  # Europe/Amsterdam winter time
-UTC = timezone.utc
 BASE_URL = "https://www.meuleman.eu/api/states/"
 
 
@@ -38,7 +36,9 @@ def ha_token() -> str:
 
 
 def fetch(entity: str) -> dict:
-    req = Request(BASE_URL + entity, headers={"Authorization": "Bearer " + ha_token()})
+    req = Request(
+        BASE_URL + entity, headers={"Authorization": "Bearer " + ha_token()}
+    )
     with urlopen(req) as resp:
         return json.load(resp)
 
@@ -50,16 +50,26 @@ def main() -> None:
     ap.add_argument("--soc", type=float, default=10.0, help="initial SOC %%")
     args = ap.parse_args()
 
-    price = fetch("sensor.zonneplan_current_quarter_hourly_electricity_tariff")["attributes"]["forecast"]
-    demand = fetch("sensor.kelder_nexus_controller_verbruiksverwachting_komende_24_uur")["attributes"]["slots"]
-    solar_today = fetch("sensor.solar_forecast_ml_hybrid_forecast")["attributes"]["hourly_forecast"]
-    solar_tom = fetch("sensor.solar_forecast_ml_forecast_tomorrow")["attributes"]["hours"]
+    price = fetch(
+        "sensor.zonneplan_current_quarter_hourly_electricity_tariff"
+    )["attributes"]["forecast"]
+    demand = fetch(
+        "sensor.kelder_nexus_controller_verbruiksverwachting_komende_24_uur"
+    )["attributes"]["slots"]
+    solar_today = fetch(
+        "sensor.solar_forecast_ml_hybrid_forecast"
+    )["attributes"]["hourly_forecast"]
+    solar_tom = fetch(
+        "sensor.solar_forecast_ml_forecast_tomorrow"
+    )["attributes"]["hours"]
 
     if args.start:
         start0 = datetime.strptime(args.start, "%Y-%m-%d %H:%M").replace(tzinfo=TZ)
     else:
         now = datetime.now(UTC)
-        start0 = (now + timedelta(minutes=15)).replace(minute=0, second=0, microsecond=0).astimezone(TZ)
+        start0 = (now + timedelta(minutes=15)).replace(
+            minute=0, second=0, microsecond=0
+        ).astimezone(TZ)
         start0 = start0.replace(minute=start0.minute // 15 * 15)
 
     pmap = {
@@ -111,8 +121,10 @@ def main() -> None:
         nom_discharge_min_demand_w=0.0,
     )
 
-    print(f"start {quarters[0]:%Y-%m-%d %H:%M}  quarters={n}  profit={result.profit_eur:.3f} EUR  "
-          f"final SOC={result.soc_pct[-1]:.2f}%")
+    print(
+        f"start {quarters[0]:%Y-%m-%d %H:%M}  quarters={n}  "
+        f"profit={result.profit_eur:.3f} EUR  final SOC={result.soc_pct[-1]:.2f}%"
+    )
     print(f"{'time':>6} {'price':>6} {'house':>6} {'power':>8} {'soc':>6}  src")
     for i, t in enumerate(quarters):
         pw = result.power_w[i]
@@ -121,8 +133,10 @@ def main() -> None:
             bar = "#" * max(1, int(abs(pw) / 500))
             if pw < 0:
                 bar = "-" + bar
-        print(f"{t:%d %H:%M} {prices[i]:6.3f} {(house[i] or 0):6.0f} {pw:8.1f} {result.soc_pct[i]:6.2f}  "
-              f"{result.charge_source[i]:4} {bar}")
+        print(
+            f"{t:%d %H:%M} {prices[i]:6.3f} {(house[i] or 0):6.0f} {pw:8.1f} "
+            f"{result.soc_pct[i]:6.2f}  {result.charge_source[i]:4} {bar}"
+        )
 
     import matplotlib
     matplotlib.use("Agg")
@@ -131,7 +145,8 @@ def main() -> None:
     fig, axes = plt.subplots(3, 1, figsize=(14, 9), sharex=True)
     x = range(n)
     axes[0].plot(x, prices, label="price incl (EUR/kWh)", color="tab:blue")
-    axes[0].plot(x, [p - t for p, t in zip(prices, taxes)], label="epex", color="tab:cyan")
+    epex = [p - t for p, t in zip(prices, taxes, strict=True)]
+    axes[0].plot(x, epex, label="epex", color="tab:cyan")
     axes[0].set_ylabel("EUR/kWh")
     axes[0].legend(loc="upper left")
     axes[1].plot(x, [h or 0 for h in house], label="house W", color="tab:gray")
