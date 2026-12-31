@@ -91,7 +91,7 @@ def test_forecast_requires_learned_data_and_reports_null_slots():
     now = datetime(2026, 11, 10, 6, tzinfo=UTC)
     temperatures = [(now + timedelta(hours=index), 5.0) for index in range(25)]
     result = history.forecast(now, temperatures, UTC)
-    assert len(result["slots"]) == 96
+    assert len(result["slots"]) == 192
     assert result["household_kwh"] is None
     assert result["heatpump_kwh"] is None
     assert result["status"] == "partial"
@@ -143,7 +143,7 @@ def test_house_only_forecast_uses_baseline_as_total():
     assert result["status"] == "ready"
     assert result["heatpump_configured"] is False
     assert result["heatpump_kwh"] is None
-    assert result["household_kwh"] == pytest.approx(24.0)
+    assert result["household_kwh"] == pytest.approx(48.0)
     slot = result["slots"][0]
     assert slot["baseline_w"] == slot["total_w"]
     assert slot["heatpump_w"] is None
@@ -169,8 +169,8 @@ def test_heatpump_mean_is_learned_without_a_fixed_schedule():
     assert slot["baseline_w"] == 3000.0
     assert slot["heatpump_w"] == 500.0
     assert slot["total_w"] == 3500.0
-    assert result["heatpump_kwh"] == pytest.approx(12.0)
-    assert result["household_kwh"] == pytest.approx(84.0)
+    assert result["heatpump_kwh"] == pytest.approx(24.0)
+    assert result["household_kwh"] == pytest.approx(168.0)
 
 
 def test_temperature_correction_is_fitted_per_quarter_and_not_linear_total():
@@ -282,7 +282,7 @@ def test_stored_counters_from_older_versions_are_not_read_as_watts():
     assert history.days["2026-11-09"] == {}
 
 
-def test_dst_fold_quarter_is_not_learned_and_forecast_is_96_real_quarters():
+def test_dst_fold_quarter_is_not_learned_and_forecast_is_192_real_quarters():
     zone = ZoneInfo("Europe/Amsterdam")
     history = DemandHistory()
     start = datetime(2026, 10, 25, 0, tzinfo=UTC)
@@ -291,7 +291,7 @@ def test_dst_fold_quarter_is_not_learned_and_forecast_is_96_real_quarters():
     assert history.days == {}
     slots = history.forecast(start, [], zone)["slots"]
     times = [datetime.fromisoformat(slot["start"]) for slot in slots]
-    assert len(times) == len(set(times)) == 96
+    assert len(times) == len(set(times)) == 192
     assert all(
         (after - before).total_seconds() == 900
         for before, after in zip(times, times[1:], strict=False)

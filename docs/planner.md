@@ -1279,3 +1279,20 @@ Expected shape (asserted): charging only in the cheap 0.15/0.16 blocks at max po
 (front-loaded), discharging only at the 0.30/0.90 blocks, SOC within [10, 100] %,
 profit > 15 EUR/2 days; one-day horizon additionally discharges below the 30 % reserve
 down to 10 % at the 0.90 peak (§10.16), 10 kW from 18:00-19:30 and 2 kW NOM at 19:45.
+
+### 10.34 Demand/heat-pump forecast horizon extended 24 h → 48 h — **IMPLEMENTED** (v0.9.3)
+
+**Why (user, 2027-01-01):** in 2027 mode only NOM discharge is allowed below the export
+reserve, and NOM needs a *predicted* house demand per slot. The demand forecast covered
+only 96 quarters (24 h) while the price forecast covers ~33 h, so the expensive evening of
+tomorrow was invisible to the planner and no NOM discharge (nor the matching charge) was
+planned there.
+
+**Behavior:** `DemandHistory.forecast()` now returns 192 future quarters (48 h); the
+per-quarter profile lookup is time-of-day based, so day-after-tomorrow works the same as
+today. Where the weather temperature forecast does not reach, `total_w` stays null
+(unknown → NOM gates off for that slot, as before). Sensor names updated to
+"… next 48 hours" (demand + heat pump; solar forecast stays 24 h). The planner's
+`house_forecast_w` now covers the whole price horizon.
+
+**Tests:** `tests/test_demand.py` slot-count and kWh-total expectations updated to 192.

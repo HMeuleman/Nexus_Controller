@@ -414,7 +414,7 @@ class DemandHistory:
         timezone: tzinfo,
         house_only: bool = False,
     ) -> dict:
-        """Return 96 future quarter-hour points; absent coverage stays null."""
+        """Return 192 future quarter-hour points (48 h); absent coverage stays null."""
         first = now.astimezone(UTC).replace(second=0, microsecond=0)
         first += timedelta(minutes=(-first.minute) % 15)
         if first < now:
@@ -422,7 +422,7 @@ class DemandHistory:
         today = now.astimezone(timezone).date()
         day = today.isoformat()
         slots = []
-        for index in range(96):
+        for index in range(192):
             start = first + timedelta(minutes=15 * index)
             local = start.astimezone(timezone)
             key = str(local.hour * 4 + local.minute // 15)
