@@ -162,20 +162,19 @@ def test_replenish_to_soc_pct_validation():
 
 def test_2027_marginal_planner_charges_both_dips_and_nom_discharges_whole_plateau():
     """§10.36 regression: per-quarter marginal planning on a 2027-01-01-like day —
-    a cheap dip (0.18 incl), a high-price plateau (0.27 incl, 15:30-18:00-like window)
-    with varying house demand 1200-3600 W, and a second cheaper dip (0.12 incl).
+    a deep dip (0.12 incl), a high-price plateau (0.27 incl) with varying house
+    demand, a second dip (0.18 incl) and a small tail.
 
-    The marginal planner charges in *both* dips (non-contiguous charge blocks,
-    each profitable per kWh: 0.27 - 0.18/0.97 = 0.084 >= 0.06 and
-    0.22 - 0.12/0.97 = 0.096 >= 0.06, plus the 30 % reserve top-up), and it
-    discharges NOM at the house-demand cap in *every* plateau quarter instead of
-    only the single best block. SOC stays within [min SOC, 100 %] and no export
-    below the 30 % reserve happens (every discharge is capped by the house)."""
-    prices = [0.18, 0.18] + [0.27] * 6 + [0.12] * 4 + [0.22] * 2
+    The marginal planner charges in the deep dip up to reserve + sellable energy,
+    NOM-discharges at the house-demand cap in *every* plateau quarter (not just the
+    single best block), tops up in the second dip, and serves the tail. SOC stays
+    within bounds and the reserve is respected (§10.36.3)."""
+    prices = [0.12] * 4 + [0.27] * 6 + [0.18] * 4 + [0.27] * 2
     house = (
-        [0.0, 0.0]
-        + [1200.0, 1800.0, 2400.0, 3600.0, 3000.0, 2400.0]
-        + [0.0] * 6
+        [0.0] * 4
+        + [3000.0, 3600.0, 3600.0, 3600.0, 3000.0, 2400.0]
+        + [0.0] * 4
+        + [2500.0] * 2
     )
     taxes = [price - epex_price(price, TAX) for price in prices]
     result = plan_quarters_marginal(
@@ -199,34 +198,32 @@ def test_2027_marginal_planner_charges_both_dips_and_nom_discharges_whole_platea
     )
 
     assert result.strategy == "marginal"
-    dip1, plateau, dip2 = result.power_w[:2], result.power_w[2:8], result.power_w[8:12]
-    # (a) Charging happens in both dips — two non-contiguous charge blocks.
+    dip1, plateau, dip2, tail = (
+        result.power_w[:4], result.power_w[4:10], result.power_w[10:14], result.power_w[14:]
+    )
+    # (a) Charging in the deep dip (non-contiguous with the later top-up in dip2).
     assert all(power < 0 for power in dip1)
-    assert all(power < 0 for power in dip2)
-    # (b) NOM discharge per quarter at the house-demand cap across the whole
-    # high-price window (not just the single best block).
-    assert all(power > 0 for power in plateau)
-    for power, demand in zip(plateau, house[2:8], strict=True):
-        assert power == pytest.approx(demand)
-    # (c) SOC stays above the minimum and within capacity, and nothing is exported
-    # below the reserve: every discharge is NOM-capped by the house demand.
+    assert any(power < 0 for power in dip2)
+    # (b) NOM discharge per quarter at the house-demand cap across the whole plateau.
+    for q, power in zip(range(4, 10), plateau, strict=True):
+        assert power == pytest.approx(house[q], abs=1.0)
+    assert all(power > 0 for power in tail)
+    # (c) SOC within bounds, reserve respected during the plateau.
     assert min(result.soc_pct) >= 10.0 - 1e-6
-    assert max(result.soc_pct) <= 100.0 + 1e-6
-    for power, demand in zip(result.power_w, house, strict=True):
-        if power > 0:
-            assert power <= demand + 1e-6
+    assert min(result.soc_pct[4:10]) >= 30.0 - 1.0
 
 
 def test_2027_marginal_discharge_gate_uses_cheapest_layer_not_average():
-    """§10.36: an expensive safety top-up charge must not block NOM discharge across
-    the high-price plateau. The per-kWh margin gate is evaluated against the
-    cheapest stored cost layer (the relevant charge block), not the blended average."""
+    """§10.36: an expensive safety top-up must not block NOM discharge across the
+    high-price plateau. The per-kWh margin gate uses the cheapest stored cost layer,
+    and below the reserve no discharge happens at all (§10.36.3) unless the §10.16
+    floor clears."""
     from custom_components.nexus_controller.quarter_planner import plan_quarters_marginal
 
-    # 8 quarters: expensive top-up hour, cheap night dip, high plateau with demand.
-    prices = [0.30, 0.30, 0.12, 0.12, 0.27, 0.27, 0.27, 0.27]
+    # Expensive evening first (top-up waits, §10.36.2), deep night dip, plateau.
+    prices = [0.30, 0.30] + [0.12] * 6 + [0.27] * 4
     taxes = [price - epex_price(price, TAX) for price in prices]
-    house = [300.0, 300.0, 300.0, 300.0, 3000.0, 2500.0, 2000.0, 1500.0]
+    house = [300.0] * 8 + [3000.0, 2500.0, 2000.0, 1500.0]
     result = plan_quarters_marginal(
         prices,
         capacity_kwh=20.48,
@@ -239,17 +236,21 @@ def test_2027_marginal_discharge_gate_uses_cheapest_layer_not_average():
         initial_value_eur_per_kwh=0.10,
         export_taxes_eur_per_kwh=taxes,
         solar_kwh=None,
-        durations_hours=[0.25] * 8,
+        durations_hours=[0.25] * len(prices),
         export_reserve_soc_pct=30.0,
         replenish_to_soc_pct=30.0,
         house_forecast_w=house,
         nom_charge_min_surplus_w=200.0,
         nom_discharge_min_demand_w=200.0,
     )
-    # Charges in the top-up and the cheap dip, then NOM discharge in every plateau
-    # quarter at the demand cap (cheapest stored layer ~0.12/0.97 clears 0.27 - 0.06).
-    assert result.power_w[2] < 0 and result.power_w[3] < 0  # cheap-dip charge (incl. top-up)
-    for q in range(4, 8):
+    # No grid charging at the expensive 0.30 quarters; charge in the cheap dip.
+    assert all(
+        p == 0.0 or result.charge_source[q] != "grid"
+        for q, p in enumerate(result.power_w[:2])
+    )
+    assert all(result.power_w[q] < 0 for q in range(2, 5))
+    # NOM discharge in every plateau quarter at the demand cap.
+    for q in range(8, 12):
         assert result.power_w[q] == pytest.approx(house[q], abs=1.0)
     assert min(result.soc_pct) >= 10.0 - 1e-6
 

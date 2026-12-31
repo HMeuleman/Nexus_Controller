@@ -1374,10 +1374,13 @@ def plan_quarters_marginal(
     # Per-slot discharge cap (W): NOM demand cap below the reserve, max power
     # where export below the reserve is allowed.
     def discharge_cap(index: int) -> float:
+        # §10.36.3: below-reserve discharge (NOM included) only where the §10.16
+        # floor clears; the sellable-energy estimate is optimistic (assumes SOC
+        # above the reserve), which only ever makes charging slightly more generous.
         if export_below_reserve_ok(index):
             return max_power_w
-        if not house_known[index] or house_w[index] - solar_w[index] <= nom_discharge_min_demand_w:
-            return 0.0
+        if not house_known[index]:
+            return max_power_w
         return min(max_power_w, max(0.0, house_w[index] - solar_w[index]))
 
     cap_w = [discharge_cap(index) for index in range(count)]
@@ -1409,15 +1412,12 @@ def plan_quarters_marginal(
         reserve_pct = (
             export_reserve_soc_pct if export_reserve_soc_pct is not None else min_soc_pct
         )
+        # §10.36.3: below the export reserve no discharge at all (NOM included)
+        # unless the price clears the §10.16 floor (stored value + min profit).
         if soc_pct + 1e-9 >= reserve_pct or export_below_reserve_ok(index):
             cap = max_power_w
-        elif (
-            not house_known[index]
-            or house_w[index] - solar_w[index] <= nom_discharge_min_demand_w
-        ):
-            cap = 0.0
         else:
-            cap = min(max_power_w, max(0.0, house_w[index] - solar_w[index]))
+            cap = 0.0
         power = 0.0
         if cap > 0 and stored_kwh > min_kwh + 1e-12:
             energy_power = (stored_kwh - min_kwh) * efficiency * 1000 / duration
@@ -1474,7 +1474,7 @@ def plan_quarters_marginal(
             # the safety top-up), so mediocre dips cannot fill the battery and
             # dilute the average cost.
             buy_cost = prices[index] / efficiency
-            useful = max(replenish_kwh, sellable_from(index + 1, buy_cost))
+            useful = replenish_kwh + sellable_from(index + 1, buy_cost)
             headroom_power = (capacity_kwh - stored_kwh) * 1000 / (efficiency * duration)
             useful_power = max(0.0, useful - stored_kwh) * 1000 / (efficiency * duration)
             dearest_cost = max((cost for kwh, cost in layers if kwh > 1e-12), default=0.0)

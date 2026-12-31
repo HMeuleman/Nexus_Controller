@@ -1858,8 +1858,11 @@ def test_diagnostic_planner_uses_conditional_export_reserve():
         return coordinator.experimental_quarter_plan["slots"][1]["power_w"]
 
     assert run() > 500
+    # §10.36.3: in 2027 mode below the reserve there is no discharge at all unless
+    # the price clears the §10.16 floor (stored value 0.60 + 0.15 = 0.75; here
+    # price - tax = 0.469), so the NOM-below-reserve discharge is gone.
     coordinator.settings[SET_EXPORT_INCLUDES_TAX] = False
-    assert 0 < run() <= 500
+    assert run() <= 0  # no discharge below the reserve (§10.36.3); only top-up charging
 
 
 @pytest.mark.parametrize("active_power", [None, 6000.0, -1000.0])

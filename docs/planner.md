@@ -1363,3 +1363,15 @@ is still coming.
 **Behavior:** in `plan_quarters_marginal`, the top-up below min SOC remains a hard
 floor (any price, 2027 mode only), but the top-up from min SOC up to the reserve only
 charges in quarters priced at or below the remaining-horizon average.
+
+### 10.36.3 No discharge below the export reserve unless the §10.16 floor clears — **IMPLEMENTED** (v0.9.8)
+
+**Why (user, 2027-01-01):** the plan showed NOM discharge blocks in the current evening
+window (17:45-19:15) draining the battery to 10 % at ~0.25 EUR/kWh. Below the export
+reserve, NOM discharge was still allowed whenever house demand covered it; the user
+expects the reserve to hold unless the price really clears stored value + min profit.
+
+**Behavior:** in `plan_quarters_marginal`, below the export reserve the discharge cap is
+0 unless `price - tax >= initial_value + min_profit` (§10.16 floor). Also fixed the
+charge cap to `reserve + sellable` (was `max(...)`), so dips charge enough to serve the
+plateau above the reserve instead of stopping exactly at the reserve.
