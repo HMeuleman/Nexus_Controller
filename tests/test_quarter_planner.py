@@ -1136,8 +1136,10 @@ def test_future_plan_uses_battery_limit_not_live_phase_limits(limits):
     assert coordinator.experimental_quarter_plan["planning_power_limit_w"] == 10000
     charge, discharge = coordinator.experimental_quarter_plan["slots"]
     assert charge["power_w"] == pytest.approx(-10000.0)
-    # §10.23: the discharge block ends at min SOC, so its terminal slot is max power.
-    assert discharge["power_w"] == pytest.approx(10000.0)
+    # §10.36: no terminal-slot max-power boost anymore; the discharge is limited by
+    # the energy stored above min SOC (2.425 kWh charged from 10 % = min SOC):
+    # (2.425 kWh * 0.97) / 0.25 h = 9409 W instead of the full 10 kW.
+    assert discharge["power_w"] == pytest.approx(9409.0)
     actual = current_plan_dispatch(
         charge,
         now=start,
@@ -1170,6 +1172,7 @@ def test_future_plan_uses_battery_limit_not_live_phase_limits(limits):
         max_measurement_age_s=30.0,
     )
     assert actual_discharge.mode == "discharge"
+    # The planned 9409 W is still above the live 1234 W limit, so dispatch caps there.
     assert actual_discharge.power_w == 1234.0
 
 
@@ -1267,7 +1270,10 @@ def test_current_commitment_uses_live_limit_but_future_plan_uses_10kw(power, lim
     assert active["power_w"] == power
     assert active["soc_pct"] == pytest.approx(expected_soc, abs=0.01)
     assert charge["power_w"] == pytest.approx(-10000.0)
-    assert discharge["power_w"] == pytest.approx(9409.0)
+    # §10.36: stored_value 0.80 plus the 0.20 charge blends the average stored
+    # cost to ~0.688; the 0.80 slot clears it by only 0.112 < 0.15 min earnings,
+    # so the marginal planner does not discharge there (was 9409.0 under the DP).
+    assert discharge["power_w"] == pytest.approx(0.0)
 
 
 @pytest.mark.parametrize(
@@ -1308,14 +1314,33 @@ def test_unknown_active_direction_limit_blocks_soc_projection(power, limits):
 
 
 @pytest.mark.parametrize(
-    ("power", "source", "mode", "projected_soc"),
+    ("power", "source", "mode", "projected_soc", "future_soc"),
     [
-        (6000.0, "none", "export", 85.0 - 6000 * 10 / 60 / 1000 / 0.97 / 20.8 * 100),
-        (-6000.0, "grid", "none", 85.0 + 6000 * 10 / 60 / 1000 * 0.97 / 20.8 * 100),
-        (0.0, "none", "none", 85.0),
+        # §10.36: the -0.50 future slot qualifies as a dip, so the marginal planner
+        # charges there at max power (headroom-limited for the charging case):
+        # 80.04 % + 2.425 kWh / 20.8 kWh * 100 = 91.7 %.
+        (
+            6000.0,
+            "none",
+            "export",
+            85.0 - 6000 * 10 / 60 / 1000 / 0.97 / 20.8 * 100,
+            91.7,
+        ),
+        # 89.66 % + headroom-limited 8866 W * 0.97 * 0.25 h = 100.0 % (full).
+        (
+            -6000.0,
+            "grid",
+            "none",
+            85.0 + 6000 * 10 / 60 / 1000 * 0.97 / 20.8 * 100,
+            100.0,
+        ),
+        # 85.0 % + 2.425 kWh / 20.8 kWh * 100 = 96.66 %.
+        (0.0, "none", "none", 85.0, 96.66),
     ],
 )
-def test_replanning_keeps_active_quarter_and_projects_its_soc(power, source, mode, projected_soc):
+def test_replanning_keeps_active_quarter_and_projects_its_soc(
+    power, source, mode, projected_soc, future_soc
+):
     start = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
     now = start + timedelta(minutes=5)
 
@@ -1362,7 +1387,9 @@ def test_replanning_keeps_active_quarter_and_projects_its_soc(power, source, mod
     assert active["charge_source"] == source
     assert active["discharge_mode"] == mode
     assert active["soc_pct"] == pytest.approx(projected_soc, abs=0.01)
-    assert future["soc_pct"] == pytest.approx(projected_soc, abs=0.01)
+    # The future slot carries its own projected SOC: the marginal planner charges
+    # at the negative-price quarter, so it no longer equals the active SOC.
+    assert future["soc_pct"] == pytest.approx(future_soc, abs=0.01)
 
     for earnings in (0.12, 0.16, 0.20):
         coordinator.settings[SET_MIN_EARNINGS] = earnings
@@ -1468,6 +1495,14 @@ def test_changed_earnings_reoptimizes_future_quarters():
     assert data["experimental_quarter_plan"] == "experimental"
     assert coordinator.experimental_quarter_plan["minimum_earnings_eur_kwh"] == 0.12
     assert active["power_w"] == 0
+    # §10.36: the 0.20 dip qualifies (0.34 - 0.20/0.97 = 0.134 >= 0.12), so the
+    # planner charges; the 0.34 sale then clears the blended cost (~0.282) by only
+    # 0.058 < 0.12, so no discharge yet.
+    assert charge["power_w"] < 0
+    assert discharge["power_w"] == 0
+    # At 0.05 the same 0.34 margin (0.058) clears the threshold: charge + discharge.
+    coordinator.settings[SET_MIN_EARNINGS] = 0.05
+    active, charge, discharge = replan()
     assert charge["power_w"] < 0 < discharge["power_w"]
     coordinator.settings[SET_MIN_EARNINGS] = 0.16
     assert [slot["power_w"] for slot in replan()] == [0, 0, 0]
@@ -1530,10 +1565,19 @@ def test_restored_planner_settings_request_a_fresh_plan(key, value):
 
 
 @pytest.mark.parametrize(
-    ("soc", "limit", "projected_soc"),
-    [(85.0, 2000, 85.0 - 2000 * 10 / 60 / 1000 / 0.97 / 20.8 * 100), (31.0, 10000, 30.0)],
+    ("soc", "limit", "projected_soc", "future_soc"),
+    [
+        # §10.36: the -0.50 future slot is a qualifying dip, so the marginal planner
+        # charges at max power: 83.35 % + 2.425 kWh / 20.8 kWh * 100 = 95.01 %.
+        (85.0, 2000, 85.0 - 2000 * 10 / 60 / 1000 / 0.97 / 20.8 * 100, 95.01),
+        # The export below the 30 % reserve is capped at the reserve; the dip then
+        # charges max power: 30.0 % + 11.66 % = 41.66 %.
+        (31.0, 10000, 30.0, 41.66),
+    ],
 )
-def test_retained_export_projection_respects_power_cap_and_reserve(soc, limit, projected_soc):
+def test_retained_export_projection_respects_power_cap_and_reserve(
+    soc, limit, projected_soc, future_soc
+):
     start = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
     now = start + timedelta(minutes=5)
 
@@ -1577,7 +1621,8 @@ def test_retained_export_projection_respects_power_cap_and_reserve(soc, limit, p
     active, future = coordinator.experimental_quarter_plan["slots"]
     assert active["power_w"] == 6000.0
     assert active["soc_pct"] == pytest.approx(projected_soc, abs=0.01)
-    assert future["soc_pct"] == pytest.approx(projected_soc, abs=0.01)
+    # The future slot projects its own SOC after the marginal charge at -0.50.
+    assert future["soc_pct"] == pytest.approx(future_soc, abs=0.01)
 
 
 def test_planner_measurement_age_uses_reports_not_only_state_changes():
@@ -2980,6 +3025,15 @@ def test_diagnostic_only_uses_complete_solar_forecast():
             "tax_per_kwh": 0.11,
         },
         tracker=SimpleNamespace(state=SimpleNamespace(stored_value=1.0)),
+        # Known house demand so the planner can turn solar surplus into charging
+        # (§10.36 charges from solar first); without it the surplus is unusable and
+        # the complete/incomplete plans would tie.
+        demand_details={
+            "slots": [
+                {"start": start.isoformat(), "total_w": 500.0},
+                {"start": second.isoformat(), "total_w": 500.0},
+            ]
+        },
         hass=SimpleNamespace(async_add_executor_job=executor),
         _experimental_solar_quarters=lambda now, source="ml": {start: 1.25, second: 0.0},
         _planner_solar_source=lambda: "ml",
@@ -2998,7 +3052,10 @@ def test_diagnostic_only_uses_complete_solar_forecast():
 
     assert complete["solar_included"] is True
     assert incomplete["solar_included"] is False
+    # With the complete forecast the 1.25 kWh surplus covers part of the charge,
+    # so the plan is less loss-making than the all-grid incomplete plan.
     assert complete["estimated_profit_eur"] > incomplete["estimated_profit_eur"]
+    assert complete["slots"][1]["solar_forecast_kwh"] == pytest.approx(0.0)
     assert incomplete["slots"][1]["solar_forecast_kwh"] is None
 
 

@@ -139,7 +139,7 @@ from .quarter_planner import (
     current_plan_dispatch,
     forecast_quarters_with_current,
     measurement_ages_fresh,
-    plan_quarters,
+    plan_quarters_marginal,
     slot_action,
 )
 from .sample_rate import SampleIntervalEstimator
@@ -1908,7 +1908,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
         planning_solar = solar_input[len(frozen):] if solar_input is not None else None
         try:
             result = await self.hass.async_add_executor_job(
-                lambda: plan_quarters(
+                lambda: plan_quarters_marginal(
                     [price for _, price, _ in planning_forecast],
                     capacity_kwh=self.effective_capacity_kwh,
                     initial_soc_pct=initial_soc,
@@ -2022,14 +2022,15 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             ),
             "effective_capacity_kwh": round(self.effective_capacity_kwh, 4),
             "limitations": (
-                "Best of DP contiguous cycles and peak-first search (max 3 peaks); bounded "
-                "inventory levels; per-slot predicted house demand with NOM gated off where "
-                "the prediction is missing; solar omitted unless forecast is complete; "
-                "missing forecast tax uses fallback; estimated profit excludes any retained "
-                "frozen slots; discharge slots within the freeze window are kept from the "
-                "previous plan (charge/idle/NOM stay replannable); charge blocks are "
-                "front-loaded (§10.28: up to 0.01 EUR/kWh accepted loss for earlier, "
-                "max-power charging); future phase limits (DLB) may reduce actual power"
+                "Per-quarter marginal planning (§10.36): each quarter is decided on its "
+                "own price per kWh (charge in every qualifying dip, NOM/export discharge when "
+                "the sale price clears the average stored cost plus minimum profit); per-slot "
+                "predicted house demand with NOM gated off where the prediction is missing; "
+                "solar omitted unless forecast is complete; missing forecast tax uses "
+                "fallback; estimated profit excludes any retained frozen slots; discharge "
+                "slots within the freeze window are kept from the previous plan "
+                "(charge/idle/NOM stay replannable); future phase limits (DLB) may reduce "
+                "actual power"
             ),
             "manual_plan_blocks": manual_blocks,
             "slots": slots,

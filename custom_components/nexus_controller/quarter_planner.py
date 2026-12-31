@@ -1204,3 +1204,291 @@ def plan_quarters(
     return QuarterPlan(
         tuple(powers), tuple(soc), profit, tuple(charge_sources), strategy, export_floor
     )
+
+
+def plan_quarters_marginal(
+    prices: list[float],
+    *,
+    capacity_kwh: float,
+    initial_soc_pct: float,
+    min_soc_pct: float,
+    max_power_w: float,
+    efficiency: float,
+    min_profit_eur_per_kwh: float,
+    export_tax_eur_per_kwh: float,
+    house_load_w: float = 0.0,
+    replenish_to_soc_pct: float | None = None,
+    initial_value_eur_per_kwh: float | None = None,
+    export_taxes_eur_per_kwh: list[float] | None = None,
+    solar_kwh: list[float] | None = None,
+    durations_hours: list[float] | None = None,
+    use_power_efficiency: bool = False,
+    export_reserve_soc_pct: float | None = None,
+    house_forecast_w: list[float | None] | None = None,
+    nom_charge_min_surplus_w: float = 0.0,
+    nom_discharge_min_demand_w: float = 0.0,
+) -> QuarterPlan:
+    """§10.36 per-quarter marginal planning (user, 2027-01-01).
+
+    Instead of maximizing the total profit of contiguous charge/discharge
+    blocks (the DP), every quarter is decided on its own price per kWh:
+
+    - charge in *every* qualifying price dip (blocks need not be contiguous):
+      a quarter qualifies when the best later sale price clears the purchase
+      price plus the minimum profit, or when the safety top-up to
+      `replenish_to_soc_pct` (§10.35) is still pending;
+    - discharge in a quarter when its (blended NOM/export) sale price clears
+      the average cost of the stored energy plus the minimum profit, up to the
+      NOM demand cap or max power when export below the reserve is allowed
+      (§10.16). Surplus from earlier charge blocks carries over via the SOC.
+
+    Fixed one-way efficiency is used (the coordinator plans with that model).
+    """
+    numbers = (
+        *prices,
+        capacity_kwh,
+        initial_soc_pct,
+        min_soc_pct,
+        max_power_w,
+        efficiency,
+        min_profit_eur_per_kwh,
+        export_tax_eur_per_kwh,
+        house_load_w,
+        *(value for value in (initial_value_eur_per_kwh,) if value is not None),
+        *(export_taxes_eur_per_kwh or ()),
+        *(solar_kwh or ()),
+        *(durations_hours or ()),
+        *(value for value in (export_reserve_soc_pct,) if value is not None),
+        *(value for value in (replenish_to_soc_pct,) if value is not None),
+        *(value for value in (house_forecast_w or ()) if value is not None),
+        nom_charge_min_surplus_w,
+        nom_discharge_min_demand_w,
+    )
+    if (
+        not all(math.isfinite(value) for value in numbers)
+        or capacity_kwh <= 0
+        or not 0 <= min_soc_pct <= 100
+        or not 0 <= initial_soc_pct <= 100
+        or max_power_w <= 0
+        or not 0 < efficiency <= 1
+        or min_profit_eur_per_kwh < 0
+        or export_tax_eur_per_kwh < 0
+        or house_load_w < 0
+        or len(prices) > 200
+        or (export_reserve_soc_pct is not None and not min_soc_pct <= export_reserve_soc_pct <= 100)
+        or (
+            replenish_to_soc_pct is not None
+            and not min_soc_pct <= replenish_to_soc_pct <= 100
+        )
+        or (
+            solar_kwh is not None
+            and (len(solar_kwh) != len(prices) or any(v < 0 for v in solar_kwh))
+        )
+        or (
+            durations_hours is not None
+            and (
+                len(durations_hours) != len(prices)
+                or any(not 0 < duration <= 0.25 for duration in durations_hours)
+            )
+        )
+        or (
+            export_taxes_eur_per_kwh is not None
+            and (
+                len(export_taxes_eur_per_kwh) != len(prices)
+                or any(tax < 0 for tax in export_taxes_eur_per_kwh)
+            )
+        )
+        or nom_charge_min_surplus_w < 0
+        or nom_discharge_min_demand_w < 0
+        or (
+            house_forecast_w is not None
+            and (
+                len(house_forecast_w) != len(prices)
+                or any(
+                    value is not None and (not math.isfinite(value) or value < 0)
+                    for value in house_forecast_w
+                )
+            )
+        )
+    ):
+        raise ValueError("Invalid quarter planner inputs")
+
+    count = len(prices)
+    if not count:
+        return QuarterPlan((0.0,) * count, (initial_soc_pct,) * count, 0.0)
+    hours = durations_hours or [0.25] * count
+    taxes = export_taxes_eur_per_kwh or [export_tax_eur_per_kwh] * count
+    house_w = []
+    house_known = []
+    for index in range(count):
+        if house_forecast_w is not None and house_forecast_w[index] is None:
+            house_w.append(house_load_w)
+            house_known.append(False)
+        else:
+            house_w.append(
+                house_forecast_w[index] if house_forecast_w is not None else house_load_w
+            )
+            house_known.append(True)
+    solar_w = [
+        solar_kwh[index] * 1000 / hours[index] if solar_kwh is not None else 0.0
+        for index in range(count)
+    ]
+    solar_surplus = []
+    for index in range(count):
+        if (
+            solar_kwh is None
+            or not house_known[index]
+            or solar_w[index] - house_w[index] <= nom_charge_min_surplus_w
+        ):
+            solar_surplus.append(0.0)
+        else:
+            solar_surplus.append(
+                min(
+                    max(0.0, solar_kwh[index] - house_w[index] * hours[index] / 1000),
+                    max_power_w * hours[index] / 1000,
+                )
+            )
+
+    replenish_to = (
+        min_soc_pct
+        if replenish_to_soc_pct is None
+        else min(max(replenish_to_soc_pct, min_soc_pct), 100.0)
+    )
+    min_kwh = capacity_kwh * min_soc_pct / 100
+    replenish_kwh = capacity_kwh * replenish_to / 100
+    export_floor = (
+        initial_value_eur_per_kwh + min_profit_eur_per_kwh
+        if initial_value_eur_per_kwh is not None
+        else None
+    )
+
+    def export_below_reserve_ok(index: int) -> bool:
+        return export_floor is not None and prices[index] - taxes[index] + 1e-9 >= export_floor
+
+    # Best full-tariff sale price in the remaining horizon (lookahead for the
+    # per-kWh charge qualification).
+    best_later = [0.0] * (count + 1)
+    for index in range(count - 1, -1, -1):
+        best_later[index] = max(best_later[index + 1], prices[index])
+
+    # Per-slot discharge cap (W): NOM demand cap below the reserve, max power
+    # where export below the reserve is allowed.
+    def discharge_cap(index: int) -> float:
+        if export_below_reserve_ok(index):
+            return max_power_w
+        if not house_known[index] or house_w[index] - solar_w[index] <= nom_discharge_min_demand_w:
+            return 0.0
+        return min(max_power_w, max(0.0, house_w[index] - solar_w[index]))
+
+    cap_w = [discharge_cap(index) for index in range(count)]
+
+    # Sellable stored-side energy from slot `start` onward at a sale price that
+    # still clears `buy_cost` + min profit (O(n^2), count <= 200).
+    def sellable_from(start: int, buy_cost: float) -> float:
+        total = 0.0
+        for j in range(start, count):
+            if prices[j] - buy_cost + 1e-12 >= min_profit_eur_per_kwh:
+                total += cap_w[j] * hours[j] / 1000 * efficiency
+        return total
+
+    stored_kwh = capacity_kwh * initial_soc_pct / 100
+    total_cost_eur = stored_kwh * (initial_value_eur_per_kwh or 0.0)
+    powers = [0.0] * count
+    charge_sources = ["none"] * count
+    soc = []
+    profit_eur = 0.0
+    for index in range(count):
+        duration = hours[index]
+        soc_pct = stored_kwh / capacity_kwh * 100
+        # Discharge cap: max power above the reserve or when export below the
+        # reserve is allowed (§10.16); below the reserve only NOM demand.
+        reserve_pct = (
+            export_reserve_soc_pct if export_reserve_soc_pct is not None else min_soc_pct
+        )
+        if soc_pct + 1e-9 >= reserve_pct or export_below_reserve_ok(index):
+            cap = max_power_w
+        elif (
+            not house_known[index]
+            or house_w[index] - solar_w[index] <= nom_discharge_min_demand_w
+        ):
+            cap = 0.0
+        else:
+            cap = min(max_power_w, max(0.0, house_w[index] - solar_w[index]))
+        power = 0.0
+        if cap > 0 and stored_kwh > min_kwh + 1e-12:
+            energy_power = (stored_kwh - min_kwh) * efficiency * 1000 / duration
+            avg_cost = total_cost_eur / stored_kwh if stored_kwh > 0 else 0.0
+            house_kwh = house_w[index] * duration / 1000 if house_known[index] else 0.0
+            # Candidate powers: the NOM demand cap (pure self-consumption at
+            # the full tariff) and the full cap (may include export at the lower
+            # epex price). Pick the one with the best per-kWh margin.
+            candidates = [min(cap, energy_power)]
+            nom_cap = (
+                min(max_power_w, max(0.0, house_w[index] - solar_w[index]))
+                if house_known[index]
+                and house_w[index] - solar_w[index] > nom_discharge_min_demand_w
+                else 0.0
+            )
+            if 0.0 < nom_cap < candidates[0]:
+                candidates.append(nom_cap)
+            best_margin = min_profit_eur_per_kwh
+            for candidate in candidates:
+                if candidate <= 0:
+                    continue
+                export_share = (
+                    max(0.0, 1.0 - house_kwh / (candidate * duration / 1000))
+                )
+                sale = prices[index] - taxes[index] * export_share
+                margin = sale - avg_cost
+                if margin > best_margin:
+                    best_margin = margin
+                    power = candidate
+        if power > 0:
+            sold_kwh = power * duration / 1000
+            house_kwh = house_w[index] * duration / 1000 if house_known[index] else 0.0
+            export_share = max(0.0, 1.0 - house_kwh / sold_kwh)
+            sale = prices[index] - taxes[index] * export_share
+            avg_cost = total_cost_eur / stored_kwh if stored_kwh > 0 else 0.0
+            profit_eur += (sale - avg_cost) * sold_kwh
+            drawn = sold_kwh / efficiency
+            total_cost_eur -= avg_cost * drawn
+            stored_kwh -= drawn
+            powers[index] = power
+        else:
+            # Charge: safety top-up pending, or this dip qualifies per kWh.
+            # Never charge more than the energy that can still be discharged
+            # later at a sale price clearing this buy price + min profit (plus
+            # the safety top-up), so mediocre dips cannot fill the battery and
+            # dilute the average cost.
+            buy_cost = prices[index] / efficiency
+            useful = max(replenish_kwh, sellable_from(index + 1, buy_cost))
+            headroom_power = (capacity_kwh - stored_kwh) * 1000 / (efficiency * duration)
+            useful_power = max(0.0, useful - stored_kwh) * 1000 / (efficiency * duration)
+            avg_cost = total_cost_eur / stored_kwh if stored_kwh > 0 else 0.0
+            topup_pending = (
+                replenish_to_soc_pct is not None and stored_kwh < replenish_kwh - 1e-12
+            )
+            qualifies = best_later[index + 1] - buy_cost + 1e-12 >= min_profit_eur_per_kwh
+            # Buying cheaper than the average stored cost also justifies a
+            # charge (it lowers the blend), otherwise cap by sellable energy.
+            limit_power = (
+                headroom_power if avg_cost - buy_cost > 1e-9 else useful_power
+            )
+            if min(headroom_power, limit_power) > 1e-9 and (topup_pending or qualifies):
+                power = min(max_power_w, headroom_power, limit_power)
+                solar_power = solar_surplus[index] * 1000 / duration
+                solar_part = min(power, solar_power)
+                grid_part = power - solar_part
+                purchase_eur = (
+                    grid_part * duration / 1000 * prices[index]
+                    + solar_part * duration / 1000 * (prices[index] - taxes[index])
+                )
+                stored_kwh += power * efficiency * duration / 1000
+                total_cost_eur += purchase_eur
+                powers[index] = -power
+                charge_sources[index] = "solar" if grid_part <= 1e-9 else "grid"
+                profit_eur -= purchase_eur
+        soc.append(stored_kwh / capacity_kwh * 100)
+    return QuarterPlan(
+        tuple(powers), tuple(soc), profit_eur, tuple(charge_sources), "marginal", export_floor
+    )

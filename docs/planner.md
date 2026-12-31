@@ -1315,3 +1315,29 @@ never blocks a profitable round trip. While the reserve top-up is pending
 
 **Tests:** `tests/test_scenario_2027.py` — top-up on a profitable peak, blocked
 stored-value sale while in deficit vs legacy `None`, and validation errors.
+
+### 10.36 Per-quarter marginal planning replaces block-profit DP — **IMPLEMENTED** (v0.9.5)
+
+**Why (user, 2027-01-01):** the DP maximized the *total* profit of contiguous
+charge/discharge blocks, so with a flat high-price plateau it concentrated the limited
+energy in the single best block (17:00-18:00) instead of NOM-discharging across the
+whole window, and it used only one charge dip. The user wants per-quarter decisions on
+the price per kWh: charge in every qualifying dip (blocks need not be contiguous) and
+NOM-discharge in each quarter that clears the margin, with surplus from earlier
+charge blocks carried over via the SOC.
+
+**Behavior:** new `plan_quarters_marginal()` (strategy "marginal"), now called by the
+coordinator instead of the DP. Per quarter, chronologically:
+- discharge when `sale price (blended NOM/export) - average stored cost >= min profit`,
+  at the best-margin power among the full cap and the NOM demand cap; below the export
+  reserve only NOM demand unless export below reserve is allowed (§10.16);
+- charge when the safety top-up to the reserve is pending (§10.35) or the best later
+  sale price clears `purchase price / efficiency + min profit`; charge power is capped
+  by the energy still sellable later at a clearing price (or by headroom when buying
+  cheaper than the average stored cost).
+
+Live 2027-01-01 result: charge in the 16:30 top-up and the 03:30-04:45 night dip, then
+NOM discharge per quarter 15:30-18:15 exactly at the predicted house-demand cap.
+
+**Tests:** `tests/test_scenario_2027.py::test_2027_marginal_planner_charges_both_dips_and_nom_discharges_whole_plateau`;
+coordinator tests updated to marginal expectations.
