@@ -1502,12 +1502,15 @@ def plan_quarters_marginal(
             hard_topup = (
                 replenish_to_soc_pct is not None and stored_kwh < min_kwh - 1e-12
             )
-            prev_discharge = index > 0 and powers[index - 1] > 0
+            # §10.36.8: the reserve target is also applied at the end of the
+            # horizon, but only at a running price minimum — so the plan ends
+            # at 30 % without an expensive end charge.
             soft_topup = (
                 replenish_to_soc_pct is not None
                 and stored_kwh < replenish_kwh - 1e-12
-                and prev_discharge
-                and prices[index] <= min_later[index] + 1e-12
+                # small tolerance so the reserve target can be reached over the
+                # last few (near-minimum) quarters of the horizon, not just one
+                and prices[index] <= min_later[index] + 0.02
             )
             topup_pending = hard_topup or soft_topup
             qualifies = (

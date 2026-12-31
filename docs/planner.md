@@ -1423,3 +1423,15 @@ at non-cheap quarters (~0.245). The top-up should only happen at a genuinely che
 **Behavior:** the soft reserve top-up at the discharge->charge transition additionally
 requires the quarter to be a running price minimum (`prices[i] <= min(prices[i+1:])`),
 so no more charge/discharge flapping at mediocre prices.
+
+### 10.36.8 End-of-horizon reserve target at near-minimum prices + local sim tool — **IMPLEMENTED** (v0.9.13)
+
+**Why (user, 2027-01-01):** after §10.36.6/7 the plan could end at ~10 % SOC because the
+transition top-up required a strict running minimum and none remained after the last
+discharge. The 30 % target should be reached at the end, but only at cheap quarters.
+
+**Behavior:** the soft reserve top-up uses `prices[i] <= min(prices[i+1:]) + 0.02`,
+so the last few near-minimum quarters can charge up to the 30 % target without an
+expensive end charge. New local tool `tools/simulate_plan.py` runs the marginal planner
+on live HA data and writes a graph (price/epex, house demand + plan power, SOC with
+reserve lines) plus a per-quarter table.
