@@ -253,7 +253,9 @@ def test_2027_marginal_discharge_gate_uses_cheapest_layer_not_average():
     # reserve floor, §10.36.3), never crossing below the reserve.
     for q in range(8, 12):
         assert result.power_w[q] > 0
-    assert min(result.soc_pct[8:]) >= 30.0 - 1e-6  # reserve held through the plateau
+    # §10.36.5: the reserve is a target, not a floor — with high demand the NOM
+    # discharge uses it (down towards the 10% min), instead of stopping at 30%.
+    assert 10.0 - 1e-6 <= min(result.soc_pct[8:]) < 30.0
 
 
 def test_2027_marginal_topup_waits_for_below_average_price():

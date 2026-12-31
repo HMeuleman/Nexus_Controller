@@ -1355,11 +1355,6 @@ def plan_quarters_marginal(
         else min(max(replenish_to_soc_pct, min_soc_pct), 100.0)
     )
     min_kwh = capacity_kwh * min_soc_pct / 100
-    reserve_kwh = (
-        capacity_kwh * export_reserve_soc_pct / 100
-        if export_reserve_soc_pct is not None
-        else min_kwh
-    )
     replenish_kwh = capacity_kwh * replenish_to / 100
     export_floor = (
         initial_value_eur_per_kwh + min_profit_eur_per_kwh
@@ -1422,21 +1417,27 @@ def plan_quarters_marginal(
         soc_pct = stored_kwh / capacity_kwh * 100
         # Discharge cap: max power above the reserve or when export below the
         # reserve is allowed (§10.16); below the reserve only NOM demand.
+        # §10.36.5: the reserve is a TARGET, not a hard floor — below it, NOM
+        # discharge is allowed (capped by house demand) when the per-kWh margin
+        # clears, because the reserve exists to absorb extra consumption. Only
+        # export below the reserve stays gated by the §10.16 floor.
         reserve_pct = (
             export_reserve_soc_pct if export_reserve_soc_pct is not None else min_soc_pct
         )
-        # §10.36.3: below the export reserve no discharge at all (NOM included)
-        # unless the price clears the §10.16 floor (stored value + min profit).
         if soc_pct + 1e-9 >= reserve_pct or export_below_reserve_ok(index):
             cap = max_power_w
-        else:
+        elif (
+            not house_known[index]
+            or house_w[index] - solar_w[index] <= nom_discharge_min_demand_w
+        ):
             cap = 0.0
+        else:
+            cap = min(max_power_w, max(0.0, house_w[index] - solar_w[index]))
         power = 0.0
-        # §10.36.3: do not cross below the reserve within a slot unless the
-        # §10.16 floor clears (cap was already 0 below the reserve).
-        floor_kwh = min_kwh if export_below_reserve_ok(index) else max(min_kwh, reserve_kwh)
-        if cap > 0 and stored_kwh > floor_kwh + 1e-12:
-            energy_power = (stored_kwh - floor_kwh) * efficiency * 1000 / duration
+        # §10.36.5: energy may go down to the hard min SOC via NOM below the
+        # reserve (the reserve is a target, not a floor).
+        if cap > 0 and stored_kwh > min_kwh + 1e-12:
+            energy_power = (stored_kwh - min_kwh) * efficiency * 1000 / duration
             cheapest_cost = min((cost for kwh, cost in layers if kwh > 1e-12), default=0.0)
             house_kwh = house_w[index] * duration / 1000 if house_known[index] else 0.0
             # Candidate powers: the NOM demand cap (pure self-consumption at

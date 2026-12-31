@@ -1387,3 +1387,17 @@ strictly cheaper quarter remains in the horizon (`prices[i] <= min(prices[i+1:])
 so charging shifts to the cheapest (usually later) dips; the soft reserve top-up
 uses the same rule, so the 30 % is reached at the end. Discharge energy is additionally
 clamped so a slot never crosses below the reserve unless the §10.16 floor clears.
+
+### 10.36.5 The export reserve is a target, not a hard floor — **IMPLEMENTED** (v0.9.10)
+
+**Why (user, 2027-01-01):** a reserve that can never be touched keeps stored energy at
+a price that may stay too high; the 30 % should exist to absorb EXTRA consumption.
+Simulation on the live 2027-01-01 data: with 2x house demand during the plateau the
+planner now uses the reserve down to the 10 % min SOC (NOM discharge at the demand cap
+every quarter); with 1x demand it goes to ~10.2 % as well because the per-kWh margin
+clears.
+
+**Behavior:** in `plan_quarters_marginal`, below the reserve NOM discharge is allowed
+(capped by house demand minus solar) when the sale margin over the cheapest stored
+layer clears min profit; export below the reserve stays gated by the §10.16 floor.
+The 30 % remains the charge target (topped up at the cheapest end-of-horizon quarters).
