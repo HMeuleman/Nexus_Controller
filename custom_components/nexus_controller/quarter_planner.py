@@ -1392,7 +1392,11 @@ def plan_quarters_marginal(
         return total
 
     stored_kwh = capacity_kwh * initial_soc_pct / 100
-    total_cost_eur = stored_kwh * (initial_value_eur_per_kwh or 0.0)
+    # Cost layers (kWh, EUR/kWh): discharging draws from the cheapest layer first
+    # (LIFO on cost), so the per-kWh margin gate is evaluated against the cheapest
+    # stored energy — the relevant "charge block" the user compares against —
+    # instead of an average dragged up by expensive top-up charges (§10.36).
+    layers = [[stored_kwh, initial_value_eur_per_kwh or 0.0]] if stored_kwh > 0 else []
     powers = [0.0] * count
     charge_sources = ["none"] * count
     soc = []
@@ -1417,7 +1421,7 @@ def plan_quarters_marginal(
         power = 0.0
         if cap > 0 and stored_kwh > min_kwh + 1e-12:
             energy_power = (stored_kwh - min_kwh) * efficiency * 1000 / duration
-            avg_cost = total_cost_eur / stored_kwh if stored_kwh > 0 else 0.0
+            cheapest_cost = min((cost for kwh, cost in layers if kwh > 1e-12), default=0.0)
             house_kwh = house_w[index] * duration / 1000 if house_known[index] else 0.0
             # Candidate powers: the NOM demand cap (pure self-consumption at
             # the full tariff) and the full cap (may include export at the lower
@@ -1439,7 +1443,7 @@ def plan_quarters_marginal(
                     max(0.0, 1.0 - house_kwh / (candidate * duration / 1000))
                 )
                 sale = prices[index] - taxes[index] * export_share
-                margin = sale - avg_cost
+                margin = sale - cheapest_cost
                 if margin > best_margin:
                     best_margin = margin
                     power = candidate
@@ -1448,10 +1452,19 @@ def plan_quarters_marginal(
             house_kwh = house_w[index] * duration / 1000 if house_known[index] else 0.0
             export_share = max(0.0, 1.0 - house_kwh / sold_kwh)
             sale = prices[index] - taxes[index] * export_share
-            avg_cost = total_cost_eur / stored_kwh if stored_kwh > 0 else 0.0
-            profit_eur += (sale - avg_cost) * sold_kwh
             drawn = sold_kwh / efficiency
-            total_cost_eur -= avg_cost * drawn
+            # Draw from the cheapest layers first; profit uses the real layer cost.
+            remaining = drawn
+            drawn_cost = 0.0
+            for layer in sorted(layers, key=lambda item: item[1]):
+                if remaining <= 1e-12:
+                    break
+                take = min(layer[0], remaining)
+                drawn_cost += take * layer[1]
+                layer[0] -= take
+                remaining -= take
+            layers[:] = [layer for layer in layers if layer[0] > 1e-12]
+            profit_eur += sale * sold_kwh - drawn_cost
             stored_kwh -= drawn
             powers[index] = power
         else:
@@ -1464,7 +1477,7 @@ def plan_quarters_marginal(
             useful = max(replenish_kwh, sellable_from(index + 1, buy_cost))
             headroom_power = (capacity_kwh - stored_kwh) * 1000 / (efficiency * duration)
             useful_power = max(0.0, useful - stored_kwh) * 1000 / (efficiency * duration)
-            avg_cost = total_cost_eur / stored_kwh if stored_kwh > 0 else 0.0
+            dearest_cost = max((cost for kwh, cost in layers if kwh > 1e-12), default=0.0)
             topup_pending = (
                 replenish_to_soc_pct is not None and stored_kwh < replenish_kwh - 1e-12
             )
@@ -1472,7 +1485,7 @@ def plan_quarters_marginal(
             # Buying cheaper than the average stored cost also justifies a
             # charge (it lowers the blend), otherwise cap by sellable energy.
             limit_power = (
-                headroom_power if avg_cost - buy_cost > 1e-9 else useful_power
+                headroom_power if dearest_cost - buy_cost > 1e-9 else useful_power
             )
             if min(headroom_power, limit_power) > 1e-9 and (topup_pending or qualifies):
                 power = min(max_power_w, headroom_power, limit_power)
@@ -1483,8 +1496,9 @@ def plan_quarters_marginal(
                     grid_part * duration / 1000 * prices[index]
                     + solar_part * duration / 1000 * (prices[index] - taxes[index])
                 )
-                stored_kwh += power * efficiency * duration / 1000
-                total_cost_eur += purchase_eur
+                added_kwh = power * efficiency * duration / 1000
+                stored_kwh += added_kwh
+                layers.append([added_kwh, purchase_eur / added_kwh])
                 powers[index] = -power
                 charge_sources[index] = "solar" if grid_part <= 1e-9 else "grid"
                 profit_eur -= purchase_eur

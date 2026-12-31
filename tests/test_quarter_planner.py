@@ -1270,10 +1270,11 @@ def test_current_commitment_uses_live_limit_but_future_plan_uses_10kw(power, lim
     assert active["power_w"] == power
     assert active["soc_pct"] == pytest.approx(expected_soc, abs=0.01)
     assert charge["power_w"] == pytest.approx(-10000.0)
-    # §10.36: stored_value 0.80 plus the 0.20 charge blends the average stored
-    # cost to ~0.688; the 0.80 slot clears it by only 0.112 < 0.15 min earnings,
-    # so the marginal planner does not discharge there (was 9409.0 under the DP).
-    assert discharge["power_w"] == pytest.approx(0.0)
+    # §10.36: the discharge gate uses the cheapest stored cost layer (the 0.20
+    # charge at ~0.206/kWh), so the 0.80 slot clears it by ~0.594 >= 0.15 and the
+    # planner discharges at full power (was 9409.0 under the DP, 0.0 with an
+    # average-cost gate).
+    assert discharge["power_w"] == pytest.approx(10000.0)
 
 
 @pytest.mark.parametrize(
@@ -1496,11 +1497,11 @@ def test_changed_earnings_reoptimizes_future_quarters():
     assert coordinator.experimental_quarter_plan["minimum_earnings_eur_kwh"] == 0.12
     assert active["power_w"] == 0
     # §10.36: the 0.20 dip qualifies (0.34 - 0.20/0.97 = 0.134 >= 0.12), so the
-    # planner charges; the 0.34 sale then clears the blended cost (~0.282) by only
-    # 0.058 < 0.12, so no discharge yet.
+    # planner charges; the 0.34 sale then clears the cheapest stored layer
+    # (~0.206/kWh) by 0.134 >= 0.12, so it discharges too.
     assert charge["power_w"] < 0
-    assert discharge["power_w"] == 0
-    # At 0.05 the same 0.34 margin (0.058) clears the threshold: charge + discharge.
+    assert discharge["power_w"] > 0
+    # At 0.05 the same margins clear as well: charge + discharge.
     coordinator.settings[SET_MIN_EARNINGS] = 0.05
     active, charge, discharge = replan()
     assert charge["power_w"] < 0 < discharge["power_w"]

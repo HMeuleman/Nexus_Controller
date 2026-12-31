@@ -1341,3 +1341,14 @@ NOM discharge per quarter 15:30-18:15 exactly at the predicted house-demand cap.
 
 **Tests:** `tests/test_scenario_2027.py::test_2027_marginal_planner_charges_both_dips_and_nom_discharges_whole_plateau`;
 coordinator tests updated to marginal expectations.
+
+### 10.36.1 Discharge margin gate uses the cheapest stored cost layer — **IMPLEMENTED** (v0.9.6)
+
+**Why (user, 2027-01-01):** with the blended average stored cost, an expensive safety
+top-up charge (or frozen charge slots) dragged the average up so the per-kWh margin
+gate failed on most of the high-price plateau — only one discharge quarter was planned.
+The user compares a discharge quarter against *a* charge block, i.e. the cheapest one.
+
+**Behavior:** `plan_quarters_marginal` now tracks cost layers (kWh, EUR/kWh) and
+discharges from the cheapest layer first; the margin gate uses the cheapest layer cost.
+Reported profit still uses the real layer costs drawn.
