@@ -1507,6 +1507,7 @@ def plan_quarters_marginal(
                 replenish_to_soc_pct is not None
                 and stored_kwh < replenish_kwh - 1e-12
                 and prev_discharge
+                and prices[index] <= min_later[index] + 1e-12
             )
             topup_pending = hard_topup or soft_topup
             qualifies = (

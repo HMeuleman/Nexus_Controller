@@ -1413,3 +1413,13 @@ when the previous slot discharged (discharge→charge transition); there is no
 end-of-horizon top-up anymore. Live 2027-01-01 simulation: with 2x demand the plateau
 discharge runs down to ~16 % and the following charge restores towards 30 % at that
 transition; without extra demand no artificial end charge happens.
+
+### 10.36.7 Transition top-up only at a running price minimum — **IMPLEMENTED** (v0.9.12)
+
+**Why (user, 2027-01-01):** the live plan flapped at the end (charge 19:45 -> discharge
+20:00 -> charge 20:15 to 30 %) because the discharge->charge transition top-up also fired
+at non-cheap quarters (~0.245). The top-up should only happen at a genuinely cheap moment.
+
+**Behavior:** the soft reserve top-up at the discharge->charge transition additionally
+requires the quarter to be a running price minimum (`prices[i] <= min(prices[i+1:])`),
+so no more charge/discharge flapping at mediocre prices.
