@@ -1401,3 +1401,15 @@ clears.
 (capped by house demand minus solar) when the sale margin over the cheapest stored
 layer clears min profit; export below the reserve stays gated by the §10.16 floor.
 The 30 % remains the charge target (topped up at the cheapest end-of-horizon quarters).
+
+### 10.36.6 Reserve target is reached at the discharge→charge transition, not at the horizon end — **IMPLEMENTED** (v0.9.11)
+
+**Why (user, 2027-01-01):** the plan added a charge target at the END of the horizon so
+30 % was reached again — not intended. The 30 % target should be reached when the plan
+switches from discharge to charge.
+
+**Behavior:** in `plan_quarters_marginal` the soft top-up to the reserve only fires
+when the previous slot discharged (discharge→charge transition); there is no
+end-of-horizon top-up anymore. Live 2027-01-01 simulation: with 2x demand the plateau
+discharge runs down to ~16 % and the following charge restores towards 30 % at that
+transition; without extra demand no artificial end charge happens.

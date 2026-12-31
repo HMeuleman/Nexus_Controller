@@ -1495,17 +1495,18 @@ def plan_quarters_marginal(
             headroom_power = (capacity_kwh - stored_kwh) * 1000 / (efficiency * duration)
             useful_power = max(0.0, useful - stored_kwh) * 1000 / (efficiency * duration)
             dearest_cost = max((cost for kwh, cost in layers if kwh > 1e-12), default=0.0)
-            # Safety top-up (§10.35): below min SOC always charge (hard floor);
-            # up to the reserve only at or below the remaining average price, so a
-            # top-up never happens in an expensive hour while a cheaper dip is
-            # still coming (§10.36.2).
+            # Safety top-up (§10.35/§10.36.6): below min SOC always charge (hard
+            # floor); the reserve (30 %) is the target reached at the transition
+            # from discharge to charge — i.e. when the previous slot discharged
+            # — not as a top-up at the end of the horizon.
             hard_topup = (
                 replenish_to_soc_pct is not None and stored_kwh < min_kwh - 1e-12
             )
+            prev_discharge = index > 0 and powers[index - 1] > 0
             soft_topup = (
                 replenish_to_soc_pct is not None
                 and stored_kwh < replenish_kwh - 1e-12
-                and prices[index] <= min_later[index] + 1e-12
+                and prev_discharge
             )
             topup_pending = hard_topup or soft_topup
             qualifies = (
