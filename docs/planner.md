@@ -1446,3 +1446,13 @@ the old cheap initial layer instead of the energy just charged.
 most recent charge (`last_charge_price / efficiency`). Live 2027-01-01 simulation: no
 more night churn; charging in the cheap dips, NOM discharge only across the afternoon/
 evening plateau at the house-demand cap, final SOC exactly 30 %.
+
+### 10.36.10 Cost basis = max(cheapest layer, last charge price) — **IMPLEMENTED** (v0.9.16)
+
+**Why (user, 2027-01-01):** at the end of the plan a charge and discharge alternated
+shortly after each other (19:30 discharge -> 19:45 charge to 30% -> 20:00 discharge ->
+20:15 charge), because the margin gate only looked at the cheapest stored layer.
+
+**Behavior:** the discharge margin is now `sale - max(cheapest stored layer, last
+charge price / efficiency)`, so no discharge happens at prices around the reserve top-up
+anymore. Live simulation: discharge phase ends cleanly, no flapping, final SOC 35.7 %.

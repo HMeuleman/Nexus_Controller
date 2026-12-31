@@ -1467,9 +1467,11 @@ def plan_quarters_marginal(
                     max(0.0, 1.0 - house_kwh / (candidate * duration / 1000))
                 )
                 sale = prices[index] - taxes[index] * export_share
-                if prev_buy_cost is not None and sale < prev_buy_cost:
-                    continue
-                margin = sale - cheapest_cost
+                # §10.36.10: cost basis is the dearest of the cheapest stored layer
+                # and the last charge price — prevents charge/discharge flapping
+                # around the reserve top-up at the end of a discharge phase.
+                cost_basis = max(cheapest_cost, prev_buy_cost or 0.0)
+                margin = sale - cost_basis
                 if margin > best_margin:
                     best_margin = margin
                     power = candidate
