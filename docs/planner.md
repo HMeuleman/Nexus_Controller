@@ -1352,3 +1352,14 @@ The user compares a discharge quarter against *a* charge block, i.e. the cheapes
 **Behavior:** `plan_quarters_marginal` now tracks cost layers (kWh, EUR/kWh) and
 discharges from the cheapest layer first; the margin gate uses the cheapest layer cost.
 Reported profit still uses the real layer costs drawn.
+
+### 10.36.2 Safety top-up waits for a below-average price — **IMPLEMENTED** (v0.9.7)
+
+**Why (user, 2027-01-01):** with battery control off the plan showed charge cycles in
+expensive evening hours (~0.25 EUR/kWh): the §10.35 reserve top-up charged at any
+price. A safety margin should not be bought in an expensive hour while a cheaper dip
+is still coming.
+
+**Behavior:** in `plan_quarters_marginal`, the top-up below min SOC remains a hard
+floor (any price, 2027 mode only), but the top-up from min SOC up to the reserve only
+charges in quarters priced at or below the remaining-horizon average.

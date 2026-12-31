@@ -1478,9 +1478,19 @@ def plan_quarters_marginal(
             headroom_power = (capacity_kwh - stored_kwh) * 1000 / (efficiency * duration)
             useful_power = max(0.0, useful - stored_kwh) * 1000 / (efficiency * duration)
             dearest_cost = max((cost for kwh, cost in layers if kwh > 1e-12), default=0.0)
-            topup_pending = (
-                replenish_to_soc_pct is not None and stored_kwh < replenish_kwh - 1e-12
+            # Safety top-up (§10.35): below min SOC always charge (hard floor);
+            # up to the reserve only at or below the remaining average price, so a
+            # top-up never happens in an expensive hour while a cheaper dip is
+            # still coming (§10.36.2).
+            hard_topup = (
+                replenish_to_soc_pct is not None and stored_kwh < min_kwh - 1e-12
             )
+            soft_topup = (
+                replenish_to_soc_pct is not None
+                and stored_kwh < replenish_kwh - 1e-12
+                and prices[index] <= sum(prices[index:]) / (count - index) + 1e-12
+            )
+            topup_pending = hard_topup or soft_topup
             qualifies = best_later[index + 1] - buy_cost + 1e-12 >= min_profit_eur_per_kwh
             # Buying cheaper than the average stored cost also justifies a
             # charge (it lowers the blend), otherwise cap by sellable energy.

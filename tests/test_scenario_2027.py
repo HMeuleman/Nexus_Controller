@@ -252,3 +252,39 @@ def test_2027_marginal_discharge_gate_uses_cheapest_layer_not_average():
     for q in range(4, 8):
         assert result.power_w[q] == pytest.approx(house[q], abs=1.0)
     assert min(result.soc_pct) >= 10.0 - 1e-6
+
+
+def test_2027_marginal_topup_waits_for_below_average_price():
+    """§10.36.2: the safety top-up to the 30% reserve must not charge in an expensive
+    hour while cheaper quarters are still coming; it waits for a quarter at or below
+    the remaining average price. Below min SOC it still charges at any price."""
+    from custom_components.nexus_controller.quarter_planner import plan_quarters_marginal
+
+    # Expensive evening first, cheap night dip later, high plateau after.
+    prices = [0.30, 0.30, 0.12, 0.12, 0.27, 0.27, 0.27, 0.27]
+    taxes = [price - epex_price(price, TAX) for price in prices]
+    house = [300.0] * 8
+    result = plan_quarters_marginal(
+        prices,
+        capacity_kwh=20.48,
+        initial_soc_pct=11.0,
+        min_soc_pct=10.0,
+        max_power_w=10000.0,
+        efficiency=0.97,
+        min_profit_eur_per_kwh=0.06,
+        export_tax_eur_per_kwh=taxes[0],
+        initial_value_eur_per_kwh=0.10,
+        export_taxes_eur_per_kwh=taxes,
+        solar_kwh=None,
+        durations_hours=[0.25] * 8,
+        export_reserve_soc_pct=30.0,
+        replenish_to_soc_pct=30.0,
+        house_forecast_w=house,
+        nom_charge_min_surplus_w=200.0,
+        nom_discharge_min_demand_w=200.0,
+    )
+    # No grid charging at the expensive 0.30 quarters (top-up waits for the 0.12 dip).
+    assert result.power_w[0] >= 0 or result.charge_source[0] != "grid"
+    assert result.power_w[1] >= 0 or result.charge_source[1] != "grid"
+    assert result.power_w[2] < 0  # top-up happens in the cheap dip
+    assert result.soc_pct[3] >= 30.0 - 1e-6 or result.soc_pct[2] >= 30.0 - 1e-6
