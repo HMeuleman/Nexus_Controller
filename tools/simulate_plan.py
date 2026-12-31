@@ -44,6 +44,8 @@ def fetch(entity: str) -> dict:
 
 
 def main() -> None:
+    # tolerate shells that pass quotes through literally (e.g. cmd.exe)
+    sys.argv = [arg.strip("\"'") for arg in sys.argv]
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="plan.png")
     ap.add_argument("--start", default=None, help="local start 'YYYY-MM-DD HH:MM'")
