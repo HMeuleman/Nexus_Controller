@@ -96,3 +96,62 @@ def test_2027_scenario_single_day_discharges_below_the_export_reserve_at_the_pea
     assert result.power_w[79] == pytest.approx(2000.0)
     # Nothing is planned during the expensive block after the battery is empty.
     assert all(power == 0.0 for power in result.power_w[80:88])
+
+
+def _run_low_soc(prices, house, replenish_to_soc_pct, initial_soc_pct=11.0):
+    taxes = [price - epex_price(price, TAX) for price in prices]
+    return plan_quarters(
+        prices,
+        capacity_kwh=20.48,
+        initial_soc_pct=initial_soc_pct,
+        min_soc_pct=10.0,
+        max_power_w=10000.0,
+        efficiency=0.97,
+        min_profit_eur_per_kwh=0.06,
+        export_tax_eur_per_kwh=taxes[0],
+        initial_value_eur_per_kwh=0.10,
+        export_taxes_eur_per_kwh=taxes,
+        solar_kwh=None,
+        durations_hours=[0.25] * len(prices),
+        export_reserve_soc_pct=30.0,
+        replenish_to_soc_pct=replenish_to_soc_pct,
+        house_forecast_w=house,
+        nom_charge_min_surplus_w=200.0,
+        nom_discharge_min_demand_w=200.0,
+    )
+
+
+def test_2027_low_soc_tops_up_to_export_reserve_on_profitable_peak():
+    """§10.35: starting at 11 % SOC in 2027 reserve mode, the deficit is counted against
+    the 30 % export reserve (not just the 10 % minimum), so the planner charges enough
+    to cover the safety margin plus the round trip before the 0.90 peak."""
+    prices = [0.15, 0.15, 0.15, 0.15, 0.90, 0.90, 0.90, 0.90]
+    house = [1000.0] * 8
+    result = _run_low_soc(prices, house, replenish_to_soc_pct=30.0)
+
+    assert any(power < 0 for power in result.power_w[:4])  # charges in the cheap block
+    assert max(result.soc_pct) > 30.0  # topped up beyond the reserve for the round trip
+    assert any(power > 0 for power in result.power_w[4:])  # discharges at the peak
+    assert result.profit_eur > 0.0
+
+
+def test_2027_reserve_deficit_blocks_selling_stored_value_below_reserve():
+    """§10.35: while the reserve top-up is pending (deficit > 0), stored value is not
+    sold off below the reserve; with replenish_to_soc_pct=None (legacy behaviour, deficit
+    only to min SOC) the same scenario does sell the initial value."""
+    prices = [0.30, 0.30, 0.30, 0.30, 0.36, 0.36, 0.36, 0.36]
+    house = [1000.0] * 8
+    reserve = _run_low_soc(prices, house, replenish_to_soc_pct=30.0)
+    legacy = _run_low_soc(prices, house, replenish_to_soc_pct=None)
+
+    assert all(power == 0.0 for power in reserve.power_w)
+    assert any(power > 0 for power in legacy.power_w)
+
+
+def test_replenish_to_soc_pct_validation():
+    """§10.35: replenish_to_soc_pct must lie within [min_soc_pct, 100]."""
+    prices = [0.30] * 4
+    house = [300.0] * 4
+    for invalid in (5.0, 101.0):
+        with pytest.raises(ValueError):
+            _run_low_soc(prices, house, replenish_to_soc_pct=invalid)

@@ -212,6 +212,7 @@ def plan_quarters(
     min_profit_eur_per_kwh: float,
     export_tax_eur_per_kwh: float,
     house_load_w: float = 0.0,
+    replenish_to_soc_pct: float | None = None,
     initial_value_eur_per_kwh: float | None = None,
     export_taxes_eur_per_kwh: list[float] | None = None,
     solar_kwh: list[float] | None = None,
@@ -245,6 +246,7 @@ def plan_quarters(
         *(solar_kwh or ()),
         *(durations_hours or ()),
         *(value for value in (export_reserve_soc_pct,) if value is not None),
+        *(value for value in (replenish_to_soc_pct,) if value is not None),
         *(value for value in (house_forecast_w or ()) if value is not None),
         nom_charge_min_surplus_w,
         nom_discharge_min_demand_w,
@@ -261,6 +263,10 @@ def plan_quarters(
         or house_load_w < 0
         or len(prices) > 200
         or (export_reserve_soc_pct is not None and not min_soc_pct <= export_reserve_soc_pct <= 100)
+        or (
+            replenish_to_soc_pct is not None
+            and not min_soc_pct <= replenish_to_soc_pct <= 100
+        )
         or (
             solar_kwh is not None
             and (len(solar_kwh) != len(prices) or any(v < 0 for v in solar_kwh))
@@ -318,7 +324,14 @@ def plan_quarters(
         return frontload_willingness * lateness * bought_kwh
     if not count:
         return QuarterPlan((0.0,) * count, (initial_soc_pct,) * count, 0.0)
-    deficit = capacity_kwh * max(0.0, min_soc_pct - initial_soc_pct) / 100
+    # §10.35: the deficit is replenished up to `replenish_to_soc_pct` (the export
+    # reserve in 2027 mode) instead of only min_soc, so a safety margin is kept.
+    replenish_to = (
+        min_soc_pct
+        if replenish_to_soc_pct is None
+        else min(max(replenish_to_soc_pct, min_soc_pct), 100.0)
+    )
+    deficit = capacity_kwh * max(0.0, replenish_to - initial_soc_pct) / 100
     available = capacity_kwh * max(0.0, initial_soc_pct - min_soc_pct) / 100
     max_discharge_efficiency = (
         inverter_efficiency(max_power_w) if use_power_efficiency else efficiency
@@ -656,12 +669,24 @@ def plan_quarters(
                                     sale_price(sell_start, end, discharge_w) * sold
                                     - purchase_price(buy_start, buy_end, charge_w) * bought
                                 )
-                                if gain / sold + 1e-12 >= min_profit_eur_per_kwh:
-                                    # §10.28: compare on the front-load-adjusted gain
-                                    # (real gate above still uses the real gain).
+                                # §10.35: the safety top-up (recovery) stays a real
+                                # cost in `gain`, but is excluded from the margin gate
+                                # (only in reserve mode) so it never blocks a
+                                # profitable round trip.
+                                gate_gain = gain
+                                if recovery > 0 and replenish_to_soc_pct is not None:
+                                    gate_gain += (
+                                        purchase_price(buy_start, buy_end, charge_w)
+                                        * recovery
+                                        / efficiency
+                                    )
+                                if gate_gain / sold + 1e-12 >= min_profit_eur_per_kwh:
+                                    # §10.28: compare on the front-load-adjusted gain.
+                                    # §10.35: compare on gate_gain (safety top-up
+                                    # excluded); real_profit keeps the real gain.
                                     profit = (
                                         best[previous_state][buy_start]
-                                        + gain
+                                        + gate_gain
                                         - frontload_penalty(buy_start, buy_end, bought, sell_start)
                                         + frontload_eur_per_slot
                                         * (2 * count - buy_start - buy_count)
@@ -707,7 +732,12 @@ def plan_quarters(
                                 sale_price(sell_start, end, solar_discharge) * solar_sold
                                 - solar_purchase * solar_energy * fraction
                             )
-                            if solar_gain / solar_sold + 1e-12 < min_profit_eur_per_kwh:
+                            # §10.35: same gate-only exclusion of the safety top-up
+                            # as the grid cycle above; `solar_gain` stays real.
+                            solar_gate_gain = solar_gain
+                            if recovery > 0 and replenish_to_soc_pct is not None:
+                                solar_gate_gain += solar_purchase * recovery
+                            if solar_gate_gain / solar_sold + 1e-12 < min_profit_eur_per_kwh:
                                 continue
                             solar_profit = (
                                 best[previous_state][buy_start]

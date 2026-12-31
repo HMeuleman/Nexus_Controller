@@ -1296,3 +1296,22 @@ today. Where the weather temperature forecast does not reach, `total_w` stays nu
 `house_forecast_w` now covers the whole price horizon.
 
 **Tests:** `tests/test_demand.py` slot-count and kWh-total expectations updated to 192.
+
+### 10.35 Charge up to the export reserve (30 %) as a safety margin in 2027 mode — **IMPLEMENTED** (v0.9.4)
+
+**Why (user, 2027-01-01):** with "Teruglevering vergoed incl. belasting" off (2027 mode)
+the live plan started at 11 % SOC and only charged a little, because the deficit was
+counted against the 10 % minimum only. The user expects the planner to charge towards
+the 30 % export reserve as a safety margin, so the high-price NOM window (e.g.
+15:30-17:00) can be served.
+
+**Behavior:** `plan_quarters()` accepts `replenish_to_soc_pct` (validated to
+[min_soc, 100]). The coordinator passes the export reserve (30 %) when
+`export_includes_tax` is off, else `None` (legacy: deficit only to min SOC). The
+safety top-up stays a real cost in `real_profit` (reported profit can go negative when
+it is included), but is excluded from the min-profit margin gate in reserve mode so it
+never blocks a profitable round trip. While the reserve top-up is pending
+(deficit > 0), stored value is not sold off below the reserve.
+
+**Tests:** `tests/test_scenario_2027.py` — top-up on a profitable peak, blocked
+stored-value sale while in deficit vs legacy `None`, and validation errors.

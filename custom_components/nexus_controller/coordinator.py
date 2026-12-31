@@ -1922,6 +1922,11 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                     solar_kwh=planning_solar,
                     durations_hours=[duration for _, _, duration in planning_forecast],
                     export_reserve_soc_pct=export_reserve,
+                    # §10.35: in 2027 mode replenish up to the export reserve as a
+                    # safety margin (2026 mode: only up to the minimum SOC).
+                    replenish_to_soc_pct=(
+                        export_reserve if not self.settings[SET_EXPORT_INCLUDES_TAX] else None
+                    ),
                     house_forecast_w=(
                         planner_house_w[len(frozen):]
                         if planner_house_w is not None
