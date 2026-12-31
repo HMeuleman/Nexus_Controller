@@ -1412,6 +1412,7 @@ def plan_quarters_marginal(
     charge_sources = ["none"] * count
     soc = []
     profit_eur = 0.0
+    last_charge_price = None
     for index in range(count):
         duration = hours[index]
         soc_pct = stored_kwh / capacity_kwh * 100
@@ -1452,6 +1453,12 @@ def plan_quarters_marginal(
             )
             if 0.0 < nom_cap < candidates[0]:
                 candidates.append(nom_cap)
+            # §10.36.9 anti-churn: never discharge at a lower per-kWh price than the
+            # most recent charge paid (selling below the last buy price is a
+            # guaranteed loss on that energy).
+            prev_buy_cost = (
+                last_charge_price / efficiency if last_charge_price is not None else None
+            )
             best_margin = min_profit_eur_per_kwh
             for candidate in candidates:
                 if candidate <= 0:
@@ -1460,6 +1467,8 @@ def plan_quarters_marginal(
                     max(0.0, 1.0 - house_kwh / (candidate * duration / 1000))
                 )
                 sale = prices[index] - taxes[index] * export_share
+                if prev_buy_cost is not None and sale < prev_buy_cost:
+                    continue
                 margin = sale - cheapest_cost
                 if margin > best_margin:
                     best_margin = margin
@@ -1535,6 +1544,7 @@ def plan_quarters_marginal(
                 stored_kwh += added_kwh
                 layers.append([added_kwh, purchase_eur / added_kwh])
                 powers[index] = -power
+                last_charge_price = prices[index]
                 charge_sources[index] = "solar" if grid_part <= 1e-9 else "grid"
                 profit_eur -= purchase_eur
         soc.append(stored_kwh / capacity_kwh * 100)

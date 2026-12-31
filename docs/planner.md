@@ -1435,3 +1435,14 @@ so the last few near-minimum quarters can charge up to the 30 % target without a
 expensive end charge. New local tool `tools/simulate_plan.py` runs the marginal planner
 on live HA data and writes a graph (price/epex, house demand + plan power, SOC with
 reserve lines) plus a per-quarter table.
+
+### 10.36.9 Anti-churn: no discharge below the last charge price — **IMPLEMENTED** (v0.9.15)
+
+**Why (user, 2027-01-01):** the plan charged at 03:30 (running minimum) and immediately
+discharged again from 03:45 at a lower price, because the margin gate compared against
+the old cheap initial layer instead of the energy just charged.
+
+**Behavior:** a quarter never discharges at a per-kWh sale price below the price of the
+most recent charge (`last_charge_price / efficiency`). Live 2027-01-01 simulation: no
+more night churn; charging in the cheap dips, NOM discharge only across the afternoon/
+evening plateau at the house-demand cap, final SOC exactly 30 %.
