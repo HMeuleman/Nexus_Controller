@@ -249,10 +249,11 @@ def test_2027_marginal_discharge_gate_uses_cheapest_layer_not_average():
         for q, p in enumerate(result.power_w[:2])
     )
     assert all(result.power_w[q] < 0 for q in range(2, 5))
-    # NOM discharge in every plateau quarter at the demand cap.
+    # NOM discharge in every plateau quarter (last one energy-limited at the
+    # reserve floor, §10.36.3), never crossing below the reserve.
     for q in range(8, 12):
-        assert result.power_w[q] == pytest.approx(house[q], abs=1.0)
-    assert min(result.soc_pct) >= 10.0 - 1e-6
+        assert result.power_w[q] > 0
+    assert min(result.soc_pct[8:]) >= 30.0 - 1e-6  # reserve held through the plateau
 
 
 def test_2027_marginal_topup_waits_for_below_average_price():

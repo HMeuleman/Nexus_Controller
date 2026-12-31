@@ -1355,6 +1355,11 @@ def plan_quarters_marginal(
         else min(max(replenish_to_soc_pct, min_soc_pct), 100.0)
     )
     min_kwh = capacity_kwh * min_soc_pct / 100
+    reserve_kwh = (
+        capacity_kwh * export_reserve_soc_pct / 100
+        if export_reserve_soc_pct is not None
+        else min_kwh
+    )
     replenish_kwh = capacity_kwh * replenish_to / 100
     export_floor = (
         initial_value_eur_per_kwh + min_profit_eur_per_kwh
@@ -1370,6 +1375,14 @@ def plan_quarters_marginal(
     best_later = [0.0] * (count + 1)
     for index in range(count - 1, -1, -1):
         best_later[index] = max(best_later[index + 1], prices[index])
+
+    # Cheapest price in the remaining horizon (§10.36.4): only charge in a
+    # quarter when no strictly cheaper quarter is still coming, so charging
+    # shifts to the cheapest (usually later) dips and the reserve top-up lands at
+    # the end of the horizon instead of early at a mediocre price.
+    min_later = [math.inf] * (count + 1)
+    for index in range(count - 1, -1, -1):
+        min_later[index] = min(min_later[index + 1], prices[index])
 
     # Per-slot discharge cap (W): NOM demand cap below the reserve, max power
     # where export below the reserve is allowed.
@@ -1419,8 +1432,11 @@ def plan_quarters_marginal(
         else:
             cap = 0.0
         power = 0.0
-        if cap > 0 and stored_kwh > min_kwh + 1e-12:
-            energy_power = (stored_kwh - min_kwh) * efficiency * 1000 / duration
+        # §10.36.3: do not cross below the reserve within a slot unless the
+        # §10.16 floor clears (cap was already 0 below the reserve).
+        floor_kwh = min_kwh if export_below_reserve_ok(index) else max(min_kwh, reserve_kwh)
+        if cap > 0 and stored_kwh > floor_kwh + 1e-12:
+            energy_power = (stored_kwh - floor_kwh) * efficiency * 1000 / duration
             cheapest_cost = min((cost for kwh, cost in layers if kwh > 1e-12), default=0.0)
             house_kwh = house_w[index] * duration / 1000 if house_known[index] else 0.0
             # Candidate powers: the NOM demand cap (pure self-consumption at
@@ -1488,10 +1504,13 @@ def plan_quarters_marginal(
             soft_topup = (
                 replenish_to_soc_pct is not None
                 and stored_kwh < replenish_kwh - 1e-12
-                and prices[index] <= sum(prices[index:]) / (count - index) + 1e-12
+                and prices[index] <= min_later[index] + 1e-12
             )
             topup_pending = hard_topup or soft_topup
-            qualifies = best_later[index + 1] - buy_cost + 1e-12 >= min_profit_eur_per_kwh
+            qualifies = (
+                prices[index] <= min_later[index + 1] + 1e-12
+                and best_later[index + 1] - buy_cost + 1e-12 >= min_profit_eur_per_kwh
+            )
             # Buying cheaper than the average stored cost also justifies a
             # charge (it lowers the blend), otherwise cap by sellable energy.
             limit_power = (

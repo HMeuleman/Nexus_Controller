@@ -1375,3 +1375,15 @@ expects the reserve to hold unless the price really clears stored value + min pr
 0 unless `price - tax >= initial_value + min_profit` (§10.16 floor). Also fixed the
 charge cap to `reserve + sellable` (was `max(...)`), so dips charge enough to serve the
 plateau above the reserve instead of stopping exactly at the reserve.
+
+### 10.36.4 Charge only at a running price minimum; reserve topped up at the end — **IMPLEMENTED** (v0.9.9)
+
+**Why (user, 2027-01-01):** the plan showed unnecessarily early charge moments while
+later electricity was much cheaper, and charged to 100 % only to discharge down to
+~59 %. The 30 % reserve is better topped up at the END of the horizon.
+
+**Behavior:** in `plan_quarters_marginal` a quarter qualifies for charging only when no
+strictly cheaper quarter remains in the horizon (`prices[i] <= min(prices[i+1:])`),
+so charging shifts to the cheapest (usually later) dips; the soft reserve top-up
+uses the same rule, so the 30 % is reached at the end. Discharge energy is additionally
+clamped so a slot never crosses below the reserve unless the §10.16 floor clears.
