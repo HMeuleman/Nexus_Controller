@@ -1482,11 +1482,12 @@ loss whenever the full price cleared cost + min profit.
 `cost_basis = max(cheapest stored layer, last charge price / efficiency)`
 (§10.36.10):
 
-- export candidate at full power, gated on the BLENDED sale price
-  (`price - tax * export_share`, NOM part at the full tariff, export part at epex);
+- export candidate at full power, gated on the pure EPEX price
+  (`price - tax`) — the marginal kWh beyond the house demand is exported at epex,
+  so a blended average must not approve a small loss-making export share;
 - NOM candidate at the predicted house demand, gated on the full tariff.
 
-Export wins when its blended margin clears min profit (it also covers the house); a
+Export wins when the epex margin clears min profit (it also covers the house); a
 candidate whose export share is zero is labelled `nom`. Otherwise NOM is planned at the
 predicted demand when the full tariff clears cost + min profit. At execution a `nom`
 slot discharges the LIVE house demand (not capped by the planned/forecast power, §10.36.11),

@@ -1442,12 +1442,13 @@ def plan_quarters_marginal(
             # and the last charge price — prevents charge/discharge flapping
             # around the reserve top-up at the end of a discharge phase.
             cost_basis = max(cheapest_cost, prev_buy_cost or 0.0)
-            # The export candidate runs at full power and is gated on the
-            # blended sale price (NOM part at the full tariff, export part at
-            # the epex price) — discharging into export at a loss is never
-            # planned. The NOM candidate covers the predicted house demand and
-            # is gated on the full tariff, because in NOM mode everything
-            # discharged offsets import at that price.
+            # The export candidate runs at full power; every kWh beyond the house
+            # demand is exported at the epex price, so the marginal gate for the
+            # export part is the pure epex price — discharging into export at a
+            # loss is never planned (a blended average could still approve a small
+            # loss-making export share). The NOM candidate covers the predicted
+            # house demand and is gated on the full tariff, because in NOM mode
+            # everything discharged offsets import at that price.
             full_power = min(cap, energy_power)
             nom_demand_w = (
                 max(0.0, house_w[index] - solar_w[index]) if house_known[index] else 0.0
@@ -1457,14 +1458,13 @@ def plan_quarters_marginal(
                 if nom_demand_w > nom_discharge_min_demand_w
                 else 0.0
             )
-            export_margin = -math.inf
-            if full_power > 0:
-                export_share = max(0.0, 1.0 - house_kwh / (full_power * duration / 1000))
-                export_margin = prices[index] - taxes[index] * export_share - cost_basis
+            export_margin = (
+                prices[index] - taxes[index] - cost_basis if full_power > 0 else -math.inf
+            )
             nom_margin = prices[index] - cost_basis if nom_power > 0 else -math.inf
             if export_margin > min_profit_eur_per_kwh:
                 # Export also covers the house, so at full power it dominates NOM
-                # whenever its blended price clears cost + min profit. When the
+                # whenever the epex price clears cost + min profit. When the
                 # predicted demand already absorbs the full power there is no
                 # export part at all — label it NOM.
                 power = full_power

@@ -2025,7 +2025,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             "limitations": (
                 "Per-quarter marginal planning (§10.36): each quarter is decided on its "
                 "own price per kWh (charge in every qualifying dip; export discharge only when "
-                "the blended NOM/epex sale price clears the stored cost plus minimum profit, "
+                "the epex price clears the stored cost plus minimum profit, "
                 "otherwise NOM discharge at the predicted house demand when the full tariff "
                 "clears it — nom slots follow the live demand at execution); per-slot "
                 "predicted house demand with NOM gated off where the prediction is missing; "

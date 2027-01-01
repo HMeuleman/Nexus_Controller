@@ -204,10 +204,12 @@ def test_2027_marginal_planner_charges_both_dips_and_nom_discharges_whole_platea
     # (a) Charging in the deep dip (non-contiguous with the later top-up in dip2).
     assert all(power < 0 for power in dip1)
     assert any(power < 0 for power in dip2)
-    # (b) NOM discharge across the plateau — NOT capped by the predicted house
-    # demand (§10.36.11: NOM is NOM), so full power until the energy runs out.
+    # (b) NOM discharge across the plateau at the predicted house demand
+    # (§10.36.12: epex 0.133 < cost 0.16, so no export; NOM is planned at the
+    # demand, and at execution follows the live demand — §10.36.11).
     assert all(power > 0 for power in plateau)
-    assert max(plateau) == pytest.approx(10000.0)
+    assert result.discharge_modes[4:10] == ("nom",) * 6
+    assert list(result.power_w[4:10]) == pytest.approx(list(house[4:10]), rel=1e-3)
     assert all(power > 0 for power in tail)
     # (c) SOC within bounds.
     assert min(result.soc_pct) >= 10.0 - 1e-6

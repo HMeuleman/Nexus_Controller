@@ -4294,11 +4294,11 @@ def test_coordinator_publishes_planned_profit_sensor_value():
     assert data["planned_profit"] is None
 
 
-def test_marginal_export_candidate_gated_on_blended_price_10_36_12():
-    """§10.36.12: a full-power discharge is NOT gated on the full tariff when most
-    of it would be exported at the epex price. With house demand 2 kW, price 0.27,
-    epex 0.116 and stored value 0.19 + 0.06 min profit, the export candidate loses
-    money (blended 0.147 < 0.25) so the quarter plans NOM at the house demand only."""
+def test_marginal_export_candidate_gated_on_epex_price_10_36_12():
+    """§10.36.12: the export part of a discharge is gated on the pure epex price,
+    not on the full tariff or a blended average. With house demand 2 kW, price
+    0.27, epex 0.116 and stored value 0.19 + 0.06 min profit, the export candidate
+    loses money (0.116 < 0.25) so the quarter plans NOM at the house demand only."""
     prices = [0.27, 0.27]
     taxes = [0.27 - 0.116, 0.27 - 0.116]
     result = plan_quarters_marginal(
@@ -4366,3 +4366,25 @@ def test_nom_dispatch_follows_live_demand_not_planned_power_10_36_12():
     plan = current_plan_dispatch(slot, **inputs)
     assert plan.mode == "discharge"
     assert plan.power_w == pytest.approx(5000.0)  # live demand, not the planned 2 kW
+
+
+def test_marginal_energy_limited_slot_stays_nom_when_epex_below_cost_10_36_12():
+    """§10.36.12 regression (live 2027-01-02 17:00): SOC nearly at min SOC, so the
+    full-power candidate is energy-limited to ~3.3 kW while the house needs 2.9 kW.
+    epex 0.1646 < stored 0.19 + 0.06, so the slot must plan NOM at the house demand
+    — not an export-labelled slot at the energy-limited power."""
+    result = plan_quarters_marginal(
+        [0.328],
+        capacity_kwh=20.48,
+        initial_soc_pct=14.2,  # energy-limited to ~3.3 kW
+        min_soc_pct=10.0,
+        max_power_w=10_000.0,
+        efficiency=0.97,
+        min_profit_eur_per_kwh=0.06,
+        export_tax_eur_per_kwh=0.328 - 0.1646,
+        initial_value_eur_per_kwh=0.19,
+        export_taxes_eur_per_kwh=[0.328 - 0.1646],
+        house_forecast_w=[2928.0],
+    )
+    assert result.power_w[0] == pytest.approx(2928.0, rel=1e-3)
+    assert result.discharge_modes[0] == "nom"
