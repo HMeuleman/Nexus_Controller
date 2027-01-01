@@ -1382,14 +1382,8 @@ def plan_quarters_marginal(
     # Per-slot discharge cap (W): NOM demand cap below the reserve, max power
     # where export below the reserve is allowed.
     def discharge_cap(index: int) -> float:
-        # §10.36.3: below-reserve discharge (NOM included) only where the §10.16
-        # floor clears; the sellable-energy estimate is optimistic (assumes SOC
-        # above the reserve), which only ever makes charging slightly more generous.
-        if export_below_reserve_ok(index):
-            return max_power_w
-        if not house_known[index]:
-            return max_power_w
-        return min(max_power_w, max(0.0, house_w[index] - solar_w[index]))
+        # §10.36.11: no house-demand cap on discharge (NOM is NOM).
+        return max_power_w
 
     cap_w = [discharge_cap(index) for index in range(count)]
 
@@ -1412,28 +1406,16 @@ def plan_quarters_marginal(
     charge_sources = ["none"] * count
     soc = []
     profit_eur = 0.0
-    last_charge_price = None
     for index in range(count):
         duration = hours[index]
-        soc_pct = stored_kwh / capacity_kwh * 100
         # Discharge cap: max power above the reserve or when export below the
         # reserve is allowed (§10.16); below the reserve only NOM demand.
-        # §10.36.5: the reserve is a TARGET, not a hard floor — below it, NOM
-        # discharge is allowed (capped by house demand) when the per-kWh margin
-        # clears, because the reserve exists to absorb extra consumption. Only
-        # export below the reserve stays gated by the §10.16 floor.
-        reserve_pct = (
-            export_reserve_soc_pct if export_reserve_soc_pct is not None else min_soc_pct
-        )
-        if soc_pct + 1e-9 >= reserve_pct or export_below_reserve_ok(index):
-            cap = max_power_w
-        elif (
-            not house_known[index]
-            or house_w[index] - solar_w[index] <= nom_discharge_min_demand_w
-        ):
-            cap = 0.0
-        else:
-            cap = min(max_power_w, max(0.0, house_w[index] - solar_w[index]))
+        # §10.36.11: NOM discharge is NOT capped by the predicted house demand —
+        # NOM is NOM; if the house uses more at some point that is fine (the
+        # reserve exists for that and deviations average out). The per-kWh
+        # margin gate with the blended NOM/export sale price self-regulates how
+        # much is worth discharging.
+        cap = max_power_w
         power = 0.0
         # §10.36.5: energy may go down to the hard min SOC via NOM below the
         # reserve (the reserve is a target, not a floor).
@@ -1445,19 +1427,11 @@ def plan_quarters_marginal(
             # the full tariff) and the full cap (may include export at the lower
             # epex price). Pick the one with the best per-kWh margin.
             candidates = [min(cap, energy_power)]
-            nom_cap = (
-                min(max_power_w, max(0.0, house_w[index] - solar_w[index]))
-                if house_known[index]
-                and house_w[index] - solar_w[index] > nom_discharge_min_demand_w
-                else 0.0
-            )
-            if 0.0 < nom_cap < candidates[0]:
-                candidates.append(nom_cap)
-            # §10.36.9 anti-churn: never discharge at a lower per-kWh price than the
-            # most recent charge paid (selling below the last buy price is a
-            # guaranteed loss on that energy).
+            # §10.36.9 anti-churn: never discharge right after a charge quarter
+            # unless the sale price also clears that charge price + min profit
+            # (prevents charge/discharge flapping around the reserve top-up).
             prev_buy_cost = (
-                last_charge_price / efficiency if last_charge_price is not None else None
+                prices[index - 1] / efficiency if index > 0 and powers[index - 1] < 0 else None
             )
             best_margin = min_profit_eur_per_kwh
             for candidate in candidates:
@@ -1466,12 +1440,15 @@ def plan_quarters_marginal(
                 export_share = (
                     max(0.0, 1.0 - house_kwh / (candidate * duration / 1000))
                 )
-                sale = prices[index] - taxes[index] * export_share
+                # §10.36.11: NOM is valued at the full tariff (NOM is NOM — no
+                # export discount on the gate); profit accounting below still
+                # uses the blended sale price.
+                sale_full = prices[index]
                 # §10.36.10: cost basis is the dearest of the cheapest stored layer
                 # and the last charge price — prevents charge/discharge flapping
                 # around the reserve top-up at the end of a discharge phase.
                 cost_basis = max(cheapest_cost, prev_buy_cost or 0.0)
-                margin = sale - cost_basis
+                margin = sale_full - cost_basis
                 if margin > best_margin:
                     best_margin = margin
                     power = candidate
@@ -1546,7 +1523,6 @@ def plan_quarters_marginal(
                 stored_kwh += added_kwh
                 layers.append([added_kwh, purchase_eur / added_kwh])
                 powers[index] = -power
-                last_charge_price = prices[index]
                 charge_sources[index] = "solar" if grid_part <= 1e-9 else "grid"
                 profit_eur -= purchase_eur
         soc.append(stored_kwh / capacity_kwh * 100)

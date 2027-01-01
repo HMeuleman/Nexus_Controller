@@ -1456,3 +1456,16 @@ shortly after each other (19:30 discharge -> 19:45 charge to 30% -> 20:00 discha
 **Behavior:** the discharge margin is now `sale - max(cheapest stored layer, last
 charge price / efficiency)`, so no discharge happens at prices around the reserve top-up
 anymore. Live simulation: discharge phase ends cleanly, no flapping, final SOC 35.7 %.
+
+### 10.36.11 NOM discharge is NOT capped by the predicted house demand — **IMPLEMENTED** (v0.9.17)
+
+**Why (user, 2027-01-02):** NOM was capped at the forecast house power per quarter.
+"NOM is NOM" — if the house uses more at some point that is fine (that is what the 30 %
+reserve is for, and deviations average out). A planned plain export at a mixed NOM/export
+slot looked strange.
+
+**Behavior:** the discharge cap is always max power (energy-limited); the per-kWh margin
+gate values NOM at the full tariff (no export discount on the gate; profit accounting
+still uses the blended price), so discharge self-regulates by price. Anti-churn: no
+discharge in a quarter right after a charge quarter unless the sale also clears that
+charge price + min profit.

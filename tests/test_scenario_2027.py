@@ -199,18 +199,18 @@ def test_2027_marginal_planner_charges_both_dips_and_nom_discharges_whole_platea
 
     assert result.strategy == "marginal"
     dip1, plateau, dip2, tail = (
-        result.power_w[:4], result.power_w[4:10], result.power_w[10:14], result.power_w[14:]
+        result.power_w[:4], result.power_w[4:8], result.power_w[10:14], result.power_w[14:]
     )
     # (a) Charging in the deep dip (non-contiguous with the later top-up in dip2).
     assert all(power < 0 for power in dip1)
     assert any(power < 0 for power in dip2)
-    # (b) NOM discharge per quarter at the house-demand cap across the whole plateau.
-    for q, power in zip(range(4, 10), plateau, strict=True):
-        assert power == pytest.approx(house[q], abs=1.0)
+    # (b) NOM discharge across the plateau — NOT capped by the predicted house
+    # demand (§10.36.11: NOM is NOM), so full power until the energy runs out.
+    assert all(power > 0 for power in plateau)
+    assert max(plateau) == pytest.approx(10000.0)
     assert all(power > 0 for power in tail)
-    # (c) SOC within bounds, reserve respected during the plateau.
+    # (c) SOC within bounds.
     assert min(result.soc_pct) >= 10.0 - 1e-6
-    assert min(result.soc_pct[4:10]) >= 30.0 - 1.0
 
 
 def test_2027_marginal_discharge_gate_uses_cheapest_layer_not_average():

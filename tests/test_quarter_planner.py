@@ -1861,10 +1861,10 @@ def test_diagnostic_planner_uses_conditional_export_reserve():
     # §10.36.3: in 2027 mode below the reserve there is no discharge at all unless
     # the price clears the §10.16 floor (stored value 0.60 + 0.15 = 0.75; here
     # price - tax = 0.469), so the NOM-below-reserve discharge is gone.
-    # §10.36.5: below the reserve NOM discharge is allowed again (the reserve is a
-    # target, not a floor), capped by the 500 W house demand.
+    # §10.36.11: NOM discharge is not capped by the predicted house demand (NOM is
+    # NOM), so in 2027 mode the discharge runs at (energy-limited) full power.
     coordinator.settings[SET_EXPORT_INCLUDES_TAX] = False
-    assert 0 < run() <= 500
+    assert run() > 500
 
 
 @pytest.mark.parametrize("active_power", [None, 6000.0, -1000.0])
