@@ -1902,7 +1902,6 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                 "soc_pct": round(initial_soc, 2),
                 "discharge_mode": slot.get("discharge_mode"),
             })
-        frozen_ids = {id(slot) for slot in frozen_slots}
         planning_forecast = forecast[len(frozen):]
         planning_taxes = forecast_taxes[len(frozen):]
         planning_solar = solar_input[len(frozen):] if solar_input is not None else None
@@ -1954,6 +1953,7 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             if store is not None:
                 store.async_delay_save(self._tracker_data, 60)
         manual_overrides = manual_plan_slot_overrides_from_blocks(manual_blocks, forecast)
+        planner_modes = result.discharge_modes or ("none",) * len(result.power_w)
         slots = [
             *frozen_slots,
             *[
@@ -1965,11 +1965,12 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                     "export_tax_eur_kwh": slot_tax,
                     "power_w": round(power, 1),
                     "charge_source": source,
+                    "discharge_mode": mode,
                     "soc_pct": round(predicted_soc, 2),
                 }
-                for (start, price, duration), slot_tax, power, source, predicted_soc in zip(
+                for (start, price, duration), slot_tax, power, source, predicted_soc, mode in zip(
                     planning_forecast, planning_taxes, result.power_w,
-                    result.charge_source, result.soc_pct, strict=True,
+                    result.charge_source, result.soc_pct, planner_modes, strict=True,
                 )
             ],
         ]
@@ -2023,8 +2024,10 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             "effective_capacity_kwh": round(self.effective_capacity_kwh, 4),
             "limitations": (
                 "Per-quarter marginal planning (§10.36): each quarter is decided on its "
-                "own price per kWh (charge in every qualifying dip, NOM/export discharge when "
-                "the sale price clears the average stored cost plus minimum profit); per-slot "
+                "own price per kWh (charge in every qualifying dip; export discharge only when "
+                "the blended NOM/epex sale price clears the stored cost plus minimum profit, "
+                "otherwise NOM discharge at the predicted house demand when the full tariff "
+                "clears it — nom slots follow the live demand at execution); per-slot "
                 "predicted house demand with NOM gated off where the prediction is missing; "
                 "solar omitted unless forecast is complete; missing forecast tax uses "
                 "fallback; estimated profit excludes any retained frozen slots; discharge "
@@ -2057,7 +2060,10 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
             )
             # A missing demand prediction for the slot blocks NOM discharge (demand_slot 0).
             demand_slot = max(0.0, (house_w_slot or 0.0) - (solar_w_slot or 0.0))
-            if id(slot) not in frozen_ids and id(slot) not in manual_ids:
+            # §10.36.12: the planner picks the discharge mode per slot (blended
+            # export gate vs full-tariff NOM gate); the heuristic below only
+            # remains as a fallback for slots without a planner-provided mode.
+            if slot.get("discharge_mode") is None and id(slot) not in manual_ids:
                 slot["discharge_mode"] = (
                     "nom"
                     if 0 < slot["power_w"] <= demand_slot and demand_slot > nom_discharge_min
@@ -2065,8 +2071,8 @@ class NexusCoordinator(DataUpdateCoordinator[dict[str, float | str | None]]):
                     if slot["power_w"] > 0
                     else "none"
                 )
-                if forecast[0][0] <= now:
-                    self._quarter_commitment = self.experimental_quarter_plan["slots"][0].copy()
+            if forecast[0][0] <= now and id(slot) not in manual_ids:
+                self._quarter_commitment = self.experimental_quarter_plan["slots"][0].copy()
             if id(slot) in manual_ids:
                 # §10.30: a manual block is fixed — re-assert its values after the
                 # loop above so the export flag and discharge mode stay as set.

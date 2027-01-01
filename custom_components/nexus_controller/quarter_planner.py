@@ -37,6 +37,10 @@ class QuarterPlan:
     # allowed even below the export reserve: stored value + min profit. None means
     # the caller gave no stored value and below-reserve export stays forbidden.
     export_floor_eur_per_kwh: float | None = None
+    # Per-slot discharge mode ("nom"/"export"/"none") chosen by the planner;
+    # empty for strategies that do not provide it (the caller falls back to a
+    # power-vs-demand heuristic).
+    discharge_modes: tuple[str, ...] = ()
 
 
 def measurement_ages_fresh(
@@ -122,9 +126,11 @@ def current_plan_dispatch(
         if discharge_mode == "nom" and soc_pct > min_soc_pct:
             demand = grid_import_w + battery_power_w
             if demand > 0:
+                # §10.36.11/§10.36.12: NOM is NOM — the live house demand decides
+                # how much is discharged, not the planned (forecast) power.
                 return DispatchPlan(
                     "discharge",
-                    min(power, max_discharge_w, demand, MAX_BATTERY_POWER_W),
+                    min(max_discharge_w, demand, MAX_BATTERY_POWER_W),
                     "high_price_no_solar_reduce_import",
                 )
         if discharge_mode == "export" and (
@@ -1404,6 +1410,7 @@ def plan_quarters_marginal(
     layers = [[stored_kwh, initial_value_eur_per_kwh or 0.0]] if stored_kwh > 0 else []
     powers = [0.0] * count
     charge_sources = ["none"] * count
+    discharge_modes = ["none"] * count
     soc = []
     profit_eur = 0.0
     for index in range(count):
@@ -1417,41 +1424,58 @@ def plan_quarters_marginal(
         # much is worth discharging.
         cap = max_power_w
         power = 0.0
+        mode = "none"
         # §10.36.5: energy may go down to the hard min SOC via NOM below the
         # reserve (the reserve is a target, not a floor).
         if cap > 0 and stored_kwh > min_kwh + 1e-12:
             energy_power = (stored_kwh - min_kwh) * efficiency * 1000 / duration
             cheapest_cost = min((cost for kwh, cost in layers if kwh > 1e-12), default=0.0)
             house_kwh = house_w[index] * duration / 1000 if house_known[index] else 0.0
-            # Candidate powers: the NOM demand cap (pure self-consumption at
-            # the full tariff) and the full cap (may include export at the lower
-            # epex price). Pick the one with the best per-kWh margin.
-            candidates = [min(cap, energy_power)]
+            # §10.36.12: two candidates per quarter (see below).
             # §10.36.9 anti-churn: never discharge right after a charge quarter
             # unless the sale price also clears that charge price + min profit
             # (prevents charge/discharge flapping around the reserve top-up).
             prev_buy_cost = (
                 prices[index - 1] / efficiency if index > 0 and powers[index - 1] < 0 else None
             )
-            best_margin = min_profit_eur_per_kwh
-            for candidate in candidates:
-                if candidate <= 0:
-                    continue
-                export_share = (
-                    max(0.0, 1.0 - house_kwh / (candidate * duration / 1000))
-                )
-                # §10.36.11: NOM is valued at the full tariff (NOM is NOM — no
-                # export discount on the gate); profit accounting below still
-                # uses the blended sale price.
-                sale_full = prices[index]
-                # §10.36.10: cost basis is the dearest of the cheapest stored layer
-                # and the last charge price — prevents charge/discharge flapping
-                # around the reserve top-up at the end of a discharge phase.
-                cost_basis = max(cheapest_cost, prev_buy_cost or 0.0)
-                margin = sale_full - cost_basis
-                if margin > best_margin:
-                    best_margin = margin
-                    power = candidate
+            # §10.36.10: cost basis is the dearest of the cheapest stored layer
+            # and the last charge price — prevents charge/discharge flapping
+            # around the reserve top-up at the end of a discharge phase.
+            cost_basis = max(cheapest_cost, prev_buy_cost or 0.0)
+            # The export candidate runs at full power and is gated on the
+            # blended sale price (NOM part at the full tariff, export part at
+            # the epex price) — discharging into export at a loss is never
+            # planned. The NOM candidate covers the predicted house demand and
+            # is gated on the full tariff, because in NOM mode everything
+            # discharged offsets import at that price.
+            full_power = min(cap, energy_power)
+            nom_demand_w = (
+                max(0.0, house_w[index] - solar_w[index]) if house_known[index] else 0.0
+            )
+            nom_power = (
+                min(full_power, nom_demand_w)
+                if nom_demand_w > nom_discharge_min_demand_w
+                else 0.0
+            )
+            export_margin = -math.inf
+            if full_power > 0:
+                export_share = max(0.0, 1.0 - house_kwh / (full_power * duration / 1000))
+                export_margin = prices[index] - taxes[index] * export_share - cost_basis
+            nom_margin = prices[index] - cost_basis if nom_power > 0 else -math.inf
+            if export_margin > min_profit_eur_per_kwh:
+                # Export also covers the house, so at full power it dominates NOM
+                # whenever its blended price clears cost + min profit. When the
+                # predicted demand already absorbs the full power there is no
+                # export part at all — label it NOM.
+                power = full_power
+                export_share = max(0.0, 1.0 - house_kwh / (power * duration / 1000))
+                mode = "export" if export_share > 1e-9 else "nom"
+            elif nom_margin > min_profit_eur_per_kwh:
+                # §10.36.11/§10.36.12: NOM is NOM — the slot plans the predicted
+                # demand, but at execution the live house demand decides (not
+                # capped by the forecast; see current_plan_dispatch).
+                power = nom_power
+                mode = "nom"
         if power > 0:
             sold_kwh = power * duration / 1000
             house_kwh = house_w[index] * duration / 1000 if house_known[index] else 0.0
@@ -1472,6 +1496,7 @@ def plan_quarters_marginal(
             profit_eur += sale * sold_kwh - drawn_cost
             stored_kwh -= drawn
             powers[index] = power
+            discharge_modes[index] = mode
         else:
             # Charge: safety top-up pending, or this dip qualifies per kWh.
             # Never charge more than the energy that can still be discharged
@@ -1527,5 +1552,11 @@ def plan_quarters_marginal(
                 profit_eur -= purchase_eur
         soc.append(stored_kwh / capacity_kwh * 100)
     return QuarterPlan(
-        tuple(powers), tuple(soc), profit_eur, tuple(charge_sources), "marginal", export_floor
+        tuple(powers),
+        tuple(soc),
+        profit_eur,
+        tuple(charge_sources),
+        "marginal",
+        export_floor,
+        tuple(discharge_modes),
     )

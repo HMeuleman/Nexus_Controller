@@ -1469,3 +1469,27 @@ gate values NOM at the full tariff (no export discount on the gate; profit accou
 still uses the blended price), so discharge self-regulates by price. Anti-churn: no
 discharge in a quarter right after a charge quarter unless the sale also clears that
 charge price + min profit.
+
+### 10.36.12 Export is gated on the blended sale price; NOM slots follow live demand — **IMPLEMENTED** (v0.9.18)
+
+**Why (user, 2027-01-02):** the plan showed full 10 kW export discharge at 16:15-17:30
+while the house only needed ~2-3 kW — no NOM at all, estimated profit negative. The
+discharge gate compared the FULL tariff against the cost basis for the WHOLE discharge
+power, so the export part (valued at the epex price, ~0.12 EUR/kWh) was approved at a
+loss whenever the full price cleared cost + min profit.
+
+**Behavior:** per quarter two candidates are evaluated against
+`cost_basis = max(cheapest stored layer, last charge price / efficiency)`
+(§10.36.10):
+
+- export candidate at full power, gated on the BLENDED sale price
+  (`price - tax * export_share`, NOM part at the full tariff, export part at epex);
+- NOM candidate at the predicted house demand, gated on the full tariff.
+
+Export wins when its blended margin clears min profit (it also covers the house); a
+candidate whose export share is zero is labelled `nom`. Otherwise NOM is planned at the
+predicted demand when the full tariff clears cost + min profit. At execution a `nom`
+slot discharges the LIVE house demand (not capped by the planned/forecast power, §10.36.11),
+so "NOM is NOM" holds in reality. Live 2027-01-02 simulation: 16:45-18:15 NOM discharge
+at exactly the forecast demand (2.1-3.4 kW) instead of 10 kW export; no more loss-making
+export blocks.

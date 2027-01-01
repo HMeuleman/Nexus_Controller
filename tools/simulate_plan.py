@@ -50,6 +50,12 @@ def main() -> None:
     ap.add_argument("--out", default="plan.png")
     ap.add_argument("--start", default=None, help="local start 'YYYY-MM-DD HH:MM'")
     ap.add_argument("--soc", type=float, default=10.0, help="initial SOC %%")
+    ap.add_argument(
+        "--value",
+        type=float,
+        default=None,
+        help="stored energy value EUR/kWh (default: live sensor)",
+    )
     args = ap.parse_args()
 
     price = fetch(
@@ -112,7 +118,13 @@ def main() -> None:
         efficiency=0.97,
         min_profit_eur_per_kwh=0.06,
         export_tax_eur_per_kwh=taxes[0],
-        initial_value_eur_per_kwh=0.10,
+        initial_value_eur_per_kwh=(
+            args.value
+            if args.value is not None
+            else float(
+                fetch("number.kelder_nexus_controller_waarde_opgeslagen_energie")["state"]
+            )
+        ),
         export_taxes_eur_per_kwh=taxes,
         solar_kwh=solar,
         durations_hours=[0.25] * n,

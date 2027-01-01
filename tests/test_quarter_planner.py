@@ -44,6 +44,7 @@ from custom_components.nexus_controller.quarter_planner import (
     forecast_quarters,
     forecast_quarters_with_current,
     plan_quarters,
+    plan_quarters_marginal,
     slot_action,
 )
 from tests.test_actuator import _actuator, _calls
@@ -4291,3 +4292,77 @@ def test_coordinator_publishes_planned_profit_sensor_value():
         NexusCoordinator._async_experimental_quarter_plan(coordinator, data, now, (10000, 10000))
     )
     assert data["planned_profit"] is None
+
+
+def test_marginal_export_candidate_gated_on_blended_price_10_36_12():
+    """§10.36.12: a full-power discharge is NOT gated on the full tariff when most
+    of it would be exported at the epex price. With house demand 2 kW, price 0.27,
+    epex 0.116 and stored value 0.19 + 0.06 min profit, the export candidate loses
+    money (blended 0.147 < 0.25) so the quarter plans NOM at the house demand only."""
+    prices = [0.27, 0.27]
+    taxes = [0.27 - 0.116, 0.27 - 0.116]
+    result = plan_quarters_marginal(
+        prices,
+        capacity_kwh=20.48,
+        initial_soc_pct=70.0,
+        min_soc_pct=10.0,
+        max_power_w=10_000.0,
+        efficiency=0.97,
+        min_profit_eur_per_kwh=0.06,
+        export_tax_eur_per_kwh=taxes[0],
+        initial_value_eur_per_kwh=0.19,
+        export_taxes_eur_per_kwh=taxes,
+        house_forecast_w=[2000.0, 2000.0],
+    )
+    for q in range(2):
+        assert result.power_w[q] == pytest.approx(2000.0, rel=1e-3)
+        assert result.discharge_modes[q] == "nom"
+
+
+def test_marginal_export_chosen_when_epex_clears_cost_10_36_12():
+    """§10.36.12: when the epex price itself clears cost + min profit, full-power
+    export is planned (it also covers the house)."""
+    prices = [0.50, 0.50]
+    taxes = [0.50 - 0.35, 0.50 - 0.35]  # epex 0.35
+    result = plan_quarters_marginal(
+        prices,
+        capacity_kwh=20.48,
+        initial_soc_pct=70.0,
+        min_soc_pct=10.0,
+        max_power_w=10_000.0,
+        efficiency=0.97,
+        min_profit_eur_per_kwh=0.06,
+        export_tax_eur_per_kwh=taxes[0],
+        initial_value_eur_per_kwh=0.19,
+        export_taxes_eur_per_kwh=taxes,
+        house_forecast_w=[2000.0, 2000.0],
+    )
+    for q in range(2):
+        assert result.power_w[q] == pytest.approx(10_000.0, rel=1e-3)
+        assert result.discharge_modes[q] == "export"
+
+
+def test_nom_dispatch_follows_live_demand_not_planned_power_10_36_12():
+    """§10.36.11/§10.36.12: a NOM slot planned at the forecast demand (2 kW) must
+    still cover the actual live demand (5 kW) at execution — NOM is NOM."""
+    slot = {
+        "start": datetime(2026, 11, 9, 12, 0, tzinfo=UTC).isoformat(),
+        "duration_hours": 0.25,
+        "power_w": 2000.0,
+        "discharge_mode": "nom",
+    }
+    inputs = {
+        "now": datetime(2026, 11, 9, 12, 5, tzinfo=UTC),
+        "soc_pct": 50.0,
+        "min_soc_pct": 10.0,
+        "export_reserve_soc_pct": 30.0,
+        "max_charge_w": 10_000.0,
+        "max_discharge_w": 10_000.0,
+        "grid_import_w": 4000.0,
+        "battery_power_w": 1000.0,
+        "measurement_ages_s": (1.0, 1.0, 1.0, 1.0, 1.0),
+        "max_measurement_age_s": 30.0,
+    }
+    plan = current_plan_dispatch(slot, **inputs)
+    assert plan.mode == "discharge"
+    assert plan.power_w == pytest.approx(5000.0)  # live demand, not the planned 2 kW

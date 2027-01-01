@@ -223,7 +223,7 @@ def test_2027_marginal_discharge_gate_uses_cheapest_layer_not_average():
     # Expensive evening first (top-up waits, §10.36.2), deep night dip, plateau.
     prices = [0.30, 0.30] + [0.12] * 6 + [0.27] * 4
     taxes = [price - epex_price(price, TAX) for price in prices]
-    house = [300.0] * 8 + [3000.0, 2500.0, 2000.0, 1500.0]
+    house = [300.0] * 8 + [10_000.0] * 4
     result = plan_quarters_marginal(
         prices,
         capacity_kwh=20.48,
@@ -253,6 +253,7 @@ def test_2027_marginal_discharge_gate_uses_cheapest_layer_not_average():
     # reserve floor, §10.36.3), never crossing below the reserve.
     for q in range(8, 12):
         assert result.power_w[q] > 0
+        assert result.discharge_modes[q] == "nom"
     # §10.36.5: the reserve is a target, not a floor — with high demand the NOM
     # discharge uses it (down towards the 10% min), instead of stopping at 30%.
     assert 10.0 - 1e-6 <= min(result.soc_pct[8:]) < 30.0
