@@ -1469,9 +1469,11 @@ def plan_quarters_marginal(
             nom_margin = prices[index] - cost_basis if nom_power > 0 else -math.inf
             # §10.36.13: with limited stored energy, discharge only near the best
             # remaining sale price — a mediocre quarter must not drain energy
-            # that earns more at a later peak (band = min profit, on the full
-            # tariff for NOM and on epex for export).
-            near_peak_nom = prices[index] >= best_later[index] - min_profit_eur_per_kwh
+            # that earns more at a later peak. §10.36.14: for NOM the band is
+            # removed entirely (no "start early, may cost a little") — NOM
+            # discharges only at the peak itself; export keeps a min-profit band
+            # on the epex price.
+            near_peak_nom = prices[index] >= best_later[index] - 1e-9
             near_peak_export = (
                 prices[index] - taxes[index]
                 >= best_later_epex[index] - min_profit_eur_per_kwh
@@ -1529,15 +1531,13 @@ def plan_quarters_marginal(
             hard_topup = (
                 replenish_to_soc_pct is not None and stored_kwh < min_kwh - 1e-12
             )
-            # §10.36.8: the reserve target is also applied at the end of the
-            # horizon, but only at a running price minimum — so the plan ends
-            # at 30 % without an expensive end charge.
+            # §10.36.8/§10.36.14: the reserve target is also applied at the end of
+            # the horizon, but only at a strict running price minimum — the
+            # "may cost a little more" tolerance does NOT apply to the 30 % top-up.
             soft_topup = (
                 replenish_to_soc_pct is not None
                 and stored_kwh < replenish_kwh - 1e-12
-                # small tolerance so the reserve target can be reached over the
-                # last few (near-minimum) quarters of the horizon, not just one
-                and prices[index] <= min_later[index] + 0.02
+                and prices[index] <= min_later[index + 1] + 1e-12
             )
             topup_pending = hard_topup or soft_topup
             qualifies = (

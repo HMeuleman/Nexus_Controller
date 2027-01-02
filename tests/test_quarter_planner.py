@@ -4446,3 +4446,58 @@ def test_marginal_night_discharge_after_cheap_charge_blocked_10_36_13():
     assert all(result.power_w[q] <= 0.0 for q in range(1, 5))
     # Discharge only at the 0.36 peak.
     assert all(result.power_w[q] > 0 for q in range(5, 9))
+
+
+def test_marginal_nom_discharge_only_at_horizon_peak_10_36_14():
+    """§10.36.14: no "start early, may cost a little" band for NOM — NOM discharges
+    only in quarters that are the maximum of the remaining horizon. A mediocre
+    0.27 plateau followed by a 0.36 peak: nothing discharges at 0.27."""
+    prices = [0.27] * 4 + [0.30] * 2 + [0.36] * 4
+    taxes = [0.15] * 10
+    house = [10_000.0] * 10  # demand absorbs full power at the peak -> nom label
+    result = plan_quarters_marginal(
+        prices,
+        capacity_kwh=20.48,
+        initial_soc_pct=60.0,
+        min_soc_pct=10.0,
+        max_power_w=10_000.0,
+        efficiency=0.97,
+        min_profit_eur_per_kwh=0.06,
+        export_tax_eur_per_kwh=taxes[0],
+        initial_value_eur_per_kwh=0.10,
+        export_taxes_eur_per_kwh=taxes,
+        house_forecast_w=house,
+    )
+    # Nothing at 0.27 or 0.30: both are below the remaining peak (0.36).
+    assert all(result.power_w[q] <= 0.0 for q in range(6))
+    # NOM discharge only at the 0.36 peak (house demand absorbs it -> nom label).
+    assert all(result.power_w[q] > 0 for q in range(6, 10))
+    assert result.discharge_modes[6:10] == ("nom",) * 4
+
+
+def test_marginal_reserve_topup_only_at_strict_running_minimum_10_36_14():
+    """§10.36.14: the 30 % reserve top-up uses a strict running minimum — the
+    +0.02 'may cost a little' tolerance must not apply to it (live 2027-01-02:
+    no top-up at 00:15/0.296 while 04:00/0.276 is still coming)."""
+    prices = [0.2643, 0.296, 0.294, 0.276, 0.36]
+    taxes = [0.15] * 5
+    house = [600.0] * 5
+    result = plan_quarters_marginal(
+        prices,
+        capacity_kwh=20.48,
+        initial_soc_pct=10.5,
+        min_soc_pct=10.0,
+        max_power_w=10_000.0,
+        efficiency=0.97,
+        min_profit_eur_per_kwh=0.06,
+        export_tax_eur_per_kwh=taxes[0],
+        initial_value_eur_per_kwh=0.21,
+        export_taxes_eur_per_kwh=taxes,
+        replenish_to_soc_pct=30.0,
+        house_forecast_w=house,
+    )
+    assert result.power_w[0] < 0  # charge at the 0.2643 dip
+    # No top-up at 0.296/0.294 (cheaper 0.276 still coming); top-up at 0.276.
+    assert result.power_w[1] == 0.0
+    assert result.power_w[2] == 0.0
+    assert result.power_w[3] < 0

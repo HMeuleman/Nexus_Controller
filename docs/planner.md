@@ -1510,3 +1510,19 @@ plateau every quarter is within the band, so discharge still happens across the 
 plateau; only clearly-lower quarters are skipped. Live 2027-01-02 simulation: the
 afternoon discharge starts at 14:45 (0.306, inside the 0.297+ band) instead of 14:15
 (0.28), and the night after the 23:45 charge no longer discharges.
+
+### 10.36.14 No "start early, may cost a little" for NOM discharge or the 30 % top-up — **IMPLEMENTED** (v0.9.22)
+
+**Why (user, 2027-01-02):** the near-peak band (§10.36.13) still started a NOM block
+at 14:45 (0.306) with gaps, instead of at the peak; and the reserve top-up charged at
+00:15 (0.296) under the +0.02 tolerance even though 04:00 (0.276) was still coming. The
+early-start tolerance must not apply to NOM discharge or to the 30 % reserve top-up.
+
+**Behavior:** NOM discharge now requires `price >= best_later - 1e-9` — only quarters
+that are the maximum of the *remaining* horizon discharge (on the peak's descending
+shoulder each quarter is again the suffix max, so the block is contiguous around the
+peak; on a flat plateau all quarters qualify). Export keeps the min-profit epex band.
+The soft reserve top-up uses a strict running minimum (`price <= min_later[next]`),
+no +0.02 tolerance. Live 2027-01-02 simulation: no discharge at all on 01-02 (its max
+0.333 is below 01-03's 0.358), charge at the 23:45 dip only, NOM discharge on 01-03
+around the 17:15 peak (0.358).
