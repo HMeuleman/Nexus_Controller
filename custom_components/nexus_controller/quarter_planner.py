@@ -1470,10 +1470,11 @@ def plan_quarters_marginal(
             # §10.36.13: with limited stored energy, discharge only near the best
             # remaining sale price — a mediocre quarter must not drain energy
             # that earns more at a later peak. §10.36.14: for NOM the band is
-            # removed entirely (no "start early, may cost a little") — NOM
-            # discharges only at the peak itself; export keeps a min-profit band
-            # on the epex price.
-            near_peak_nom = prices[index] >= best_later[index] - 1e-9
+            # halved (no "start early, may cost a little" beyond half the min
+            # profit) — NOM discharges only in the top band around the peak,
+            # e.g. 17:00-20:00 at 0.33 when the horizon max is 0.358, but not
+            # at 14:45 (0.306). Export keeps the full min-profit band on epex.
+            near_peak_nom = prices[index] >= best_later[index] - min_profit_eur_per_kwh / 2
             near_peak_export = (
                 prices[index] - taxes[index]
                 >= best_later_epex[index] - min_profit_eur_per_kwh

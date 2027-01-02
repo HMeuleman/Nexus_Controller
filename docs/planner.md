@@ -1518,11 +1518,11 @@ at 14:45 (0.306) with gaps, instead of at the peak; and the reserve top-up charg
 00:15 (0.296) under the +0.02 tolerance even though 04:00 (0.276) was still coming. The
 early-start tolerance must not apply to NOM discharge or to the 30 % reserve top-up.
 
-**Behavior:** NOM discharge now requires `price >= best_later - 1e-9` — only quarters
-that are the maximum of the *remaining* horizon discharge (on the peak's descending
-shoulder each quarter is again the suffix max, so the block is contiguous around the
-peak; on a flat plateau all quarters qualify). Export keeps the min-profit epex band.
-The soft reserve top-up uses a strict running minimum (`price <= min_later[next]`),
-no +0.02 tolerance. Live 2027-01-02 simulation: no discharge at all on 01-02 (its max
-0.333 is below 01-03's 0.358), charge at the 23:45 dip only, NOM discharge on 01-03
-around the 17:15 peak (0.358).
+**Behavior (refined in v0.9.23):** NOM discharge requires
+`price >= best_later - min_profit/2` — only the top band around the remaining peak
+(with min profit 0.06 the band is 3 cent). A strict suffix-max rule (v0.9.22) was too
+tight: with 33 % SOC it discharged nothing at all on 01-02 even though 17:00-20:00
+sat at 0.33 while the horizon max (01-03 0.358) is only 3 cent higher. The halved band
+starts the block at 17:15 (0.331) instead of 14:45 (0.306) or nothing. Export keeps
+the full min-profit epex band. The soft reserve top-up uses a strict running minimum
+(`price <= min_later[next]`), no +0.02 tolerance.
