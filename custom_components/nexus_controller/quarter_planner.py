@@ -1377,6 +1377,11 @@ def plan_quarters_marginal(
     for index in range(count - 1, -1, -1):
         best_later[index] = max(best_later[index + 1], prices[index])
 
+    # Best epex sale price in the remaining horizon (§10.36.13 export gate).
+    best_later_epex = [0.0] * (count + 1)
+    for index in range(count - 1, -1, -1):
+        best_later_epex[index] = max(best_later_epex[index + 1], prices[index] - taxes[index])
+
     # Cheapest price in the remaining horizon (§10.36.4): only charge in a
     # quarter when no strictly cheaper quarter is still coming, so charging
     # shifts to the cheapest (usually later) dips and the reserve top-up lands at
@@ -1462,7 +1467,16 @@ def plan_quarters_marginal(
                 prices[index] - taxes[index] - cost_basis if full_power > 0 else -math.inf
             )
             nom_margin = prices[index] - cost_basis if nom_power > 0 else -math.inf
-            if export_margin > min_profit_eur_per_kwh:
+            # §10.36.13: with limited stored energy, discharge only near the best
+            # remaining sale price — a mediocre quarter must not drain energy
+            # that earns more at a later peak (band = min profit, on the full
+            # tariff for NOM and on epex for export).
+            near_peak_nom = prices[index] >= best_later[index] - min_profit_eur_per_kwh
+            near_peak_export = (
+                prices[index] - taxes[index]
+                >= best_later_epex[index] - min_profit_eur_per_kwh
+            )
+            if export_margin > min_profit_eur_per_kwh and near_peak_export:
                 # Export also covers the house, so at full power it dominates NOM
                 # whenever the epex price clears cost + min profit. When the
                 # predicted demand already absorbs the full power there is no
@@ -1470,7 +1484,7 @@ def plan_quarters_marginal(
                 power = full_power
                 export_share = max(0.0, 1.0 - house_kwh / (power * duration / 1000))
                 mode = "export" if export_share > 1e-9 else "nom"
-            elif nom_margin > min_profit_eur_per_kwh:
+            elif nom_margin > min_profit_eur_per_kwh and near_peak_nom:
                 # §10.36.11/§10.36.12: NOM is NOM — the slot plans the predicted
                 # demand, but at execution the live house demand decides (not
                 # capped by the forecast; see current_plan_dispatch).

@@ -4388,3 +4388,61 @@ def test_marginal_energy_limited_slot_stays_nom_when_epex_below_cost_10_36_12():
     )
     assert result.power_w[0] == pytest.approx(2928.0, rel=1e-3)
     assert result.discharge_modes[0] == "nom"
+
+
+def test_marginal_discharge_waits_for_near_peak_price_10_36_13():
+    """§10.36.13: with limited stored energy a mediocre-price quarter must not
+    discharge when a clearly higher price is still coming — the discharge shifts
+    to the near-peak band (within min profit of the best remaining price)."""
+    # Today: mediocre 0.27 plateau, then cheaper night; tomorrow evening peak 0.40.
+    prices = [0.27] * 4 + [0.25] * 4 + [0.40] * 4
+    taxes = [0.15] * 12  # epex 0.12 / 0.10 / 0.25
+    house = [2000.0] * 12
+    result = plan_quarters_marginal(
+        prices,
+        capacity_kwh=20.48,
+        initial_soc_pct=40.0,  # energy-limited: 8 kWh stored
+        min_soc_pct=10.0,
+        max_power_w=10_000.0,
+        efficiency=0.97,
+        min_profit_eur_per_kwh=0.06,
+        export_tax_eur_per_kwh=taxes[0],
+        initial_value_eur_per_kwh=0.10,
+        export_taxes_eur_per_kwh=taxes,
+        house_forecast_w=house,
+    )
+    # The 0.27 quarters are below best_later (0.40) - 0.06: no discharge there.
+    assert all(result.power_w[q] <= 0.0 for q in range(4))
+    # The 0.25 night quarters: no discharge either (they may charge as local minima).
+    assert all(result.power_w[q] <= 0.0 for q in range(4, 8))
+    # The 0.40 peak discharges at full power (epex 0.25 clears cost + profit).
+    assert all(result.power_w[q] > 0 for q in range(8, 12))
+    assert result.discharge_modes[8:12] == ("export",) * 4
+
+
+def test_marginal_night_discharge_after_cheap_charge_blocked_10_36_13():
+    """§10.36.13 regression (live 2027-01-02): charge at the 23:45 dip (0.2643)
+    must not be followed by NOM discharge at 0.28-0.30 while a 0.35+ peak is
+    still coming — the night quarters are below best_later - min profit."""
+    prices = [0.2643] + [0.29] * 4 + [0.36] * 4
+    taxes = [0.15] * 9
+    house = [600.0] * 5 + [3000.0] * 4
+    result = plan_quarters_marginal(
+        prices,
+        capacity_kwh=20.48,
+        initial_soc_pct=10.5,
+        min_soc_pct=10.0,
+        max_power_w=10_000.0,
+        efficiency=0.97,
+        min_profit_eur_per_kwh=0.06,
+        export_tax_eur_per_kwh=taxes[0],
+        initial_value_eur_per_kwh=0.21,
+        export_taxes_eur_per_kwh=taxes,
+        replenish_to_soc_pct=30.0,
+        house_forecast_w=house,
+    )
+    assert result.power_w[0] < 0  # charge in the dip
+    # No discharge in the 0.29 night quarters (0.29 < 0.36 - 0.06).
+    assert all(result.power_w[q] <= 0.0 for q in range(1, 5))
+    # Discharge only at the 0.36 peak.
+    assert all(result.power_w[q] > 0 for q in range(5, 9))

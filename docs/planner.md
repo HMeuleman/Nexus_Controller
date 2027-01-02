@@ -1494,3 +1494,19 @@ slot discharges the LIVE house demand (not capped by the planned/forecast power,
 so "NOM is NOM" holds in reality. Live 2027-01-02 simulation: 16:45-18:15 NOM discharge
 at exactly the forecast demand (2.1-3.4 kW) instead of 10 kW export; no more loss-making
 export blocks.
+
+### 10.36.13 Discharge only near the best remaining price — **IMPLEMENTED** (v0.9.21)
+
+**Why (user, 2027-01-02):** the marginal planner discharged in every quarter that
+cleared cost + min profit, so a block started at 14:15 (0.28) even though 0.31-0.33
+was still coming, and a charge at the 23:45 dip was followed by NOM discharge through
+the 0.28-0.30 night. With limited stored energy, discharging at a mediocre price
+spends energy that earns more at a later peak.
+
+**Behavior:** a discharge quarter must additionally be within min profit of the best
+remaining sale price in the horizon — `price >= best_later - min_profit` for NOM
+(full tariff) and `epex >= best_later_epex - min_profit` for export. On a flat
+plateau every quarter is within the band, so discharge still happens across the whole
+plateau; only clearly-lower quarters are skipped. Live 2027-01-02 simulation: the
+afternoon discharge starts at 14:45 (0.306, inside the 0.297+ band) instead of 14:15
+(0.28), and the night after the 23:45 charge no longer discharges.
