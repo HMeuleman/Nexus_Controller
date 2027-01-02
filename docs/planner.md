@@ -1526,3 +1526,14 @@ sat at 0.33 while the horizon max (01-03 0.358) is only 3 cent higher. The halve
 starts the block at 17:15 (0.331) instead of 14:45 (0.306) or nothing. Export keeps
 the full min-profit epex band. The soft reserve top-up uses a strict running minimum
 (`price <= min_later[next]`), no +0.02 tolerance.
+
+### 10.36.15 Estimated profit uses accrual accounting (no double counting) — **IMPLEMENTED** (v0.9.24)
+
+**Why (user, 2027-01-02):** the plan looked right but `estimated_profit_eur` reported
+-4.4 EUR. Two accounting bugs: (1) charged energy was expensed at purchase AND its
+layer cost was subtracted again when discharged (double counting); (2) the energy still
+stored at the end of the horizon was never credited back.
+
+**Behavior:** profit = Σ sale revenue − Σ purchase cost + ending inventory value
+(remaining cost layers) − beginning inventory value (initial stored kWh × stored
+value). Live 2027-01-02 simulation: +1.55 EUR instead of -4.39 EUR for the same plan.

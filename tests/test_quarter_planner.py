@@ -4501,3 +4501,31 @@ def test_marginal_reserve_topup_only_at_strict_running_minimum_10_36_14():
     assert result.power_w[1] == 0.0
     assert result.power_w[2] == 0.0
     assert result.power_w[3] < 0
+
+
+def test_marginal_profit_is_accrual_not_double_counted_10_36_15():
+    """§10.36.15: estimated profit must be accrual-based — charge costs expensed
+    once at purchase, ending inventory credited, beginning inventory debited.
+    Charged-then-discharged energy must not have its cost subtracted twice
+    (live symptom: plan looked fine but estimated_profit was -4.4 EUR)."""
+    prices = [0.10, 0.40]  # buy cheap, sell at peak
+    taxes = [0.0, 0.0]
+    result = plan_quarters_marginal(
+        prices,
+        capacity_kwh=20.48,
+        initial_soc_pct=50.0,
+        min_soc_pct=10.0,
+        max_power_w=10_000.0,
+        efficiency=1.0,  # keep the arithmetic transparent
+        min_profit_eur_per_kwh=0.06,
+        export_tax_eur_per_kwh=0.0,
+        initial_value_eur_per_kwh=0.20,
+        export_taxes_eur_per_kwh=taxes,
+        house_forecast_w=[0.0, 0.0],  # pure export at full price (tax 0)
+    )
+    assert result.power_w[0] == pytest.approx(-10_000.0)
+    assert result.power_w[1] == pytest.approx(10_000.0)
+    # 2.5 kWh bought at 0.10 and sold at 0.40 -> +0.75 EUR. The draw comes from
+    # the cheapest (just-charged 0.10) layer, so the remaining inventory value is
+    # unchanged and the beginning-inventory debit nets out — no double count.
+    assert result.profit_eur == pytest.approx(2.5 * (0.40 - 0.10), abs=1e-6)

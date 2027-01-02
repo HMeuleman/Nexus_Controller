@@ -1408,6 +1408,7 @@ def plan_quarters_marginal(
         return total
 
     stored_kwh = capacity_kwh * initial_soc_pct / 100
+    initial_stored_kwh = stored_kwh
     # Cost layers (kWh, EUR/kWh): discharging draws from the cheapest layer first
     # (LIFO on cost), so the per-kWh margin gate is evaluated against the cheapest
     # stored energy — the relevant "charge block" the user compares against —
@@ -1499,18 +1500,20 @@ def plan_quarters_marginal(
             export_share = max(0.0, 1.0 - house_kwh / sold_kwh)
             sale = prices[index] - taxes[index] * export_share
             drawn = sold_kwh / efficiency
-            # Draw from the cheapest layers first; profit uses the real layer cost.
+            # Draw from the cheapest layers first (the gate above uses the layer
+            # costs). §10.36.15: profit does NOT subtract the drawn layer cost
+            # here — charged energy was already expensed at purchase, and the
+            # beginning inventory is debited once at the end; subtracting the
+            # drawn cost too would double-count it.
             remaining = drawn
-            drawn_cost = 0.0
             for layer in sorted(layers, key=lambda item: item[1]):
                 if remaining <= 1e-12:
                     break
                 take = min(layer[0], remaining)
-                drawn_cost += take * layer[1]
                 layer[0] -= take
                 remaining -= take
             layers[:] = [layer for layer in layers if layer[0] > 1e-12]
-            profit_eur += sale * sold_kwh - drawn_cost
+            profit_eur += sale * sold_kwh
             stored_kwh -= drawn
             powers[index] = power
             discharge_modes[index] = mode
@@ -1566,6 +1569,13 @@ def plan_quarters_marginal(
                 charge_sources[index] = "solar" if grid_part <= 1e-9 else "grid"
                 profit_eur -= purchase_eur
         soc.append(stored_kwh / capacity_kwh * 100)
+    # §10.36.15 accrual accounting: charge costs are expensed when bought, so credit
+    # the energy still stored at the end of the horizon at its layer cost and
+    # subtract the beginning inventory value — otherwise a plan that ends at the
+    # 30 % reserve looks deeply negative while the energy is simply still stored.
+    profit_eur += sum(kwh * cost for kwh, cost in layers)
+    if initial_value_eur_per_kwh is not None:
+        profit_eur -= initial_stored_kwh * initial_value_eur_per_kwh
     return QuarterPlan(
         tuple(powers),
         tuple(soc),
