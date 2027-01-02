@@ -142,8 +142,9 @@ SETTING_DEFAULTS: Final[dict[str, float | bool]] = {
     SET_RESERVED_ROOM: 500.0,
     SET_MIN_EARNINGS: 0.06,
     SET_TAX: 0.09,
-    # Conservative until tuned on the real inverter: the offline sim assumed an ideal plant.
-    SET_PID_KP: 0.5,
+    # Tuned on the real inverter: P=1 reacts to large load steps within one sample
+    # without oscillation (user-confirmed 2027-01-02).
+    SET_PID_KP: 1.0,
     SET_PID_KI: 0.0,
     SET_PID_KD: 0.0,
     SET_PID_START_ERROR: 15.0,
